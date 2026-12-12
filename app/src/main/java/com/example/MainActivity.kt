@@ -9,21 +9,35 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,9 +71,15 @@ import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.RemindersScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.YowiCardWhite
+import com.example.ui.theme.YowiCharcoalInk
+import com.example.ui.theme.YowiMutedSlate
+import com.example.ui.theme.YowiTealBackdrop
+import com.example.ui.theme.YowiTealBorder
 import com.example.ui.theme.YowiTheme
 import com.example.ui.viewmodel.YowiViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 import java.util.TimeZone
@@ -114,6 +134,48 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun YowiRootApp(initialNotification: NotificationLaunchPayload?) {
+    val context = LocalContext.current
+    val isFirebaseReady = remember(context) {
+        FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+    }
+    if (!isFirebaseReady) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(YowiTealBackdrop)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                color = YowiCardWhite,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, YowiTealBorder),
+                modifier = Modifier.widthIn(max = 480.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Firebase Configuration Required",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = YowiCharcoalInk,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "This APK was built without app/google-services.json. Add the GOOGLE_SERVICES_JSON secret in GitHub Actions and re-run the workflow, or build directly from AI Studio.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = YowiMutedSlate,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+        return
+    }
+
     val currentUser by Firebase.auth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
