@@ -176,7 +176,8 @@ fun YowiActionCard(
     sourceCount: Int,
     onCardClick: () -> Unit,
     onToggleComplete: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sourceEmails: List<String> = emptyList()
 ) {
     val isCompleted = item.lifecycleEnum() == LifecycleStatus.COMPLETED
     val isCancelled = item.lifecycleEnum() == LifecycleStatus.CANCELLED
@@ -244,9 +245,10 @@ fun YowiActionCard(
                 }
 
                 Spacer(modifier = Modifier.height(7.dp))
-                Row(
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     when {
                         isCompleted -> StatusChip("Completed", YowiSuccessBg, YowiSuccessMint)
@@ -256,7 +258,18 @@ fun YowiActionCard(
                         item.priorityEnum() == ActionPriority.HIGH -> StatusChip("High", YowiWarningBg, YowiAmberAccent)
                         else -> StatusChip(item.categoryEnum().label, YowiSoftGrayWell, YowiDeepTeal)
                     }
-                    if (sourceCount > 0) {
+                    if (sourceEmails.isNotEmpty()) {
+                        val badgeLabel = if (sourceEmails.size == 1) {
+                            sourceEmails.first()
+                        } else {
+                            "${sourceEmails.first()} +${sourceEmails.size - 1}"
+                        }
+                        StatusChip(
+                            text = badgeLabel,
+                            containerColor = YowiActiveNavPill,
+                            contentColor = YowiDeepTeal
+                        )
+                    } else if (sourceCount > 0) {
                         StatusChip(
                             text = if (sourceCount == 1) "1 email" else "$sourceCount emails",
                             containerColor = YowiInfoBg,

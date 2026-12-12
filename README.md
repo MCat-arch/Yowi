@@ -2,7 +2,7 @@
 
 **AI-Powered Intelligent Notification & Action Center for Android**
 
-Yowi turns noisy Gmail inboxes and easy-to-dismiss alerts into structured, evidence-backed **Action Items** and deterministic reminders — built with Kotlin, Jetpack Compose (Material 3), Firebase AI Logic (Gemini), Cloud Firestore, and the Gmail API.
+Yowi turns noisy email inboxes (Gmail OAuth + IMAP App Password) and easy-to-dismiss alerts into structured, evidence-backed **Action Items** and deterministic reminders — built with Kotlin, Jetpack Compose (Material 3), Firebase AI Logic (Gemini), Cloud Firestore, Jakarta Mail (IMAPS), and the Gmail API.
 
 > **Live Hosting Note:** Yowi can be demonstrated and shared directly via **Google Cloud Run** through Google AI Studio's **Publish** flow (using your Cloud Run / Google Cloud credits — **no Google Play Console registration or fee required**).
 
@@ -40,10 +40,10 @@ Yowi solves this by enforcing three core guarantees:
   3. **Action List** — Search and filter by lifecycle (`Open`, `Completed`, `Cancelled`), category, and urgency.
   4. **Action Detail** — Linked source emails (`ActionSource`), verbatim extracted quotes (`EvidenceRecord`), policy verdicts (`VerificationRecord`), edit controls, and full `ActionHistory` audit trail.
   5. **Yowi AI Assistant** — Grounded Q&A over live Action Items, evidence, reminders, and history, with confirmation-gated action proposals (`Complete`, `Cancel`, `Snooze 2h`, `Reschedule +1d`, `Draft Follow-Up`).
-  6. **Gmail Connect** — Explicit read-only OAuth consent (`gmail.readonly`) and disconnect control that preserves existing Action Items.
-  7. **Email Scan Period** — Timezone-aware date range picker, preset windows (`7d`, `14d`, `30d`), incremental sync, and cancellable progress tracker.
-  8. **Reminders** — Deterministic `WorkManager` notifications respecting user Quiet Hours and non-destructive Snooze (`+15m`, `+1h`, `+1d`) that preserves original deadlines.
-  9. **Notifications & Audit History** — Tabbed log of `Deliveries`, `Audit`, and processed/ignored `Emails`.
+  6. **Connected Email Accounts** — Add multiple email accounts using read-only Gmail OAuth (`gmail.readonly`) or encrypted local **IMAP TLS App Passwords** (works with any Gmail, Outlook, Yahoo, or custom email without OAuth verification), with per-account Pause/Reconnect/Remove controls.
+  7. **Sequential Multi-Account Scan Period** — Timezone-aware date range picker, preset windows (`7d`, `14d`, `30d`), sequential one-by-one queue across all connected accounts, and cancellable progress tracker.
+  8. **Reminders** — Deterministic `WorkManager` notifications tagged with the source mailbox email, respecting user Quiet Hours and non-destructive Snooze (`+15m`, `+1h`, `+1d`) that preserves original deadlines.
+  9. **Notifications & Audit History** — Tabbed log of `Deliveries`, `Audit`, and processed/ignored `Emails` across all connected mailboxes.
   10. **Settings & Account** — Quiet Hours configuration, `POST_NOTIFICATIONS` permission management, Sign Out, and full account data deletion.
 
 ---
@@ -54,8 +54,8 @@ Yowi solves this by enforcing three core guarantees:
 | :--- | :--- |
 | **UI & Navigation** | Kotlin, Jetpack Compose, Material 3, Navigation Compose, custom `Nunito` & `Plus Jakarta Sans` typography |
 | **Authentication** | Firebase Auth + Jetpack Credential Manager (`GetSignInWithGoogleOption` / `GetGoogleIdOption`) |
-| **Gmail Integration** | Google Play Services `Identity.getAuthorizationClient` (`gmail.readonly`) + Retrofit + Moshi + `MimeNormalizer` |
-| **Cloud AI** | Firebase AI Logic (`Firebase.ai`) with `gemini-4-hydrogen` primary, `gemini-3.5-flash-lite` fallback, structured JSON `Schema`, and Firebase App Check |
+| **Email Integrations** | Gmail OAuth (`Identity.getAuthorizationClient` + Retrofit) & Encrypted Local IMAP (`AndroidKeyStore` AES-GCM + Eclipse Angus Jakarta Mail IMAPS) |
+| **Cloud AI** | Firebase AI Logic (`Firebase.ai`) with `gemini-4-hydrogen` primary, `gemini-3.5-flash-lite` fallback, structured JSON `Schema`, and Firebase App Check (reCAPTCHA Enterprise in release builds) |
 | **Cloud Database** | Cloud Firestore with strict per-user zero-trust security rules (`firestore.rules`) and `userEditedFields` conflict protection |
 | **Background Reminders** | `WorkManager` (`ReminderWorker` + `NotificationDismissReceiver`) |
 
@@ -107,7 +107,7 @@ Once this repository is pushed to GitHub (via AI Studio **Push to GitHub**):
 2. *(Required for Google Sign-In & Gmail OAuth in CI APKs)* In **Settings → Secrets and variables → Actions**, ensure these two repository secrets are set:
    - `GOOGLE_SERVICES_JSON`: full JSON contents of `app/google-services.json`.
    - `DEBUG_KEYSTORE_BASE64`: base64 contents of `debug.keystore.base64` (so the CI APK is signed with the exact SHA-1 fingerprint registered in Firebase; the workflow verifies this SHA-1 match automatically).
-3. Download the **`Yowi-v1.0.0-apk`** artifact (`Yowi-v1.0.0.apk`, signed with the project's Firebase/Google OAuth keystore so Google Sign-In and Gmail OAuth work out of the box).
+3. Download the **`Yowi-v1.0.0-apk`** artifact (**Release APK** `Yowi-v1.0.0.apk`, using Firebase App Check **reCAPTCHA Enterprise** and signed with the project's verified Firebase/Google OAuth SHA-1 keystore so Google Sign-In, Firestore, Gemini AI Assistant, and Gmail/IMAP scanning work on physical phones).
 4. *(Optional)* Pushing a version tag such as `git tag v1.0.0 && git push origin v1.0.0` also creates a **GitHub Release** with `Yowi-v1.0.0.apk` attached directly under **Releases**.
 5. Transfer or download `Yowi-v1.0.0.apk` onto your Android phone, tap the file, and allow installation from your browser/file manager.
 
@@ -121,13 +121,13 @@ Run the unit and Robolectric policy test suite:
 ./gradlew :app:testDebugUnitTest
 ```
 
-Build the installable Android APK locally:
+Build the installable Android Release APK locally (using an upload-aliased keystore matching your Firebase SHA-1):
 
 ```bash
-./gradlew :app:assembleDebug
+KEYSTORE_PATH=/path/to/upload.jks STORE_PASSWORD=android KEY_PASSWORD=android ./gradlew :app:assembleRelease
 ```
 
-The APK is output to `app/build/outputs/apk/debug/app-debug.apk` (and `.build-outputs/app-debug.apk` in AI Studio).
+The Release APK is output to `app/build/outputs/apk/release/app-release.apk`.
 
 ---
 

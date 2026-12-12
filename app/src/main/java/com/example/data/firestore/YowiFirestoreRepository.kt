@@ -382,6 +382,22 @@ class YowiFirestoreRepository(
         }
     }
 
+    override suspend fun deleteEmailAccount(accountId: String): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/gmailAccounts/$accountId"
+        return try {
+            val uid = requireUserId()
+            val docRef = gmailAccountsCol(uid).document(sanitizeId(accountId))
+            path = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun createScanJob(
         gmailAccountId: String,
         scanType: String,

@@ -201,6 +201,30 @@ class ReminderWorker(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val sourceMailbox = runCatching {
+                val srcSnap = db.collection("users").document(uid)
+                    .collection("actionSources")
+                    .whereEqualTo("actionItemId", actionItemId)
+                    .limit(1)
+                    .get()
+                    .await()
+                val emailMsgId = srcSnap.documents.firstOrNull()?.getString("emailMessageId")
+                if (!emailMsgId.isNullOrBlank()) {
+                    val emailSnap = db.collection("users").document(uid)
+                        .collection("emailMessages").document(emailMsgId)
+                        .get()
+                        .await()
+                    val acctId = emailSnap.getString("gmailAccountId")
+                    if (!acctId.isNullOrBlank()) {
+                        db.collection("users").document(uid)
+                            .collection("gmailAccounts").document(acctId)
+                            .get()
+                            .await()
+                            .getString("emailAddress")
+                    } else null
+                } else null
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+
             val bodyText = buildString {
                 actionItem.requiredAction?.let { append(it) }
                     ?: append("Tap to review details and source email.")
@@ -208,9 +232,10 @@ class ReminderWorker(
                     append(" • Due $d")
                     actionItem.deadlineTime?.let { t -> append(" $t") }
                 }
+                sourceMailbox?.let { append(" • [$it]") }
             }
 
-            val notification = NotificationCompat.Builder(applicationContext, YOWI_REMINDER_CHANNEL_ID)
+            val notificationBuilder = NotificationCompat.Builder(applicationContext, YOWI_REMINDER_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setContentTitle(actionItem.title.ifBlank { fallbackTitle })
                 .setContentText(bodyText)
@@ -219,7 +244,10 @@ class ReminderWorker(
                 .setAutoCancel(true)
                 .setContentIntent(openPending)
                 .setDeleteIntent(dismissPending)
-                .build()
+            if (sourceMailbox != null) {
+                notificationBuilder.setSubText(sourceMailbox)
+            }
+            val notification = notificationBuilder.build()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(

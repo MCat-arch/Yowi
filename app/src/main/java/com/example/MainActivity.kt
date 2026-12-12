@@ -233,6 +233,7 @@ fun YowiAuthenticatedShell(
     val deliveriesState by viewModel.deliveriesState.collectAsStateWithLifecycle()
     val allHistoryState by viewModel.allHistoryState.collectAsStateWithLifecycle()
     val chatMessagesState by viewModel.chatMessagesState.collectAsStateWithLifecycle()
+    val accountEmailsByActionId by viewModel.accountEmailsByActionId.collectAsStateWithLifecycle()
 
     val scanControl by viewModel.scanControl.collectAsStateWithLifecycle()
     val assistantLoading by viewModel.assistantLoading.collectAsStateWithLifecycle()
@@ -279,9 +280,11 @@ fun YowiAuthenticatedShell(
         scanControl = scanControl,
         onConsumeIntent = viewModel::consumePendingConsentIntent,
         onAuthorized = { token, scopes, scanType ->
-            viewModel.handleGmailAuthorized(token, scopes, scanType)
+            viewModel.handleGmailAuthorized(context, token, scopes, scanType)
         },
-        onDenied = viewModel::onGmailConsentDenied
+        onDenied = { message ->
+            viewModel.onGmailConsentDenied(context, message)
+        }
     )
 
     val topLevelRoutes = remember { YowiTab.entries.map { it.route }.toSet() }
@@ -332,6 +335,7 @@ fun YowiAuthenticatedShell(
                         actionItemsState = actionItemsState,
                         actionSourcesState = actionSourcesState,
                         scanControl = scanControl,
+                        accountEmailsByActionId = accountEmailsByActionId,
                         onOpenGmailConnect = { navController.navigate(YowiRoutes.GMAIL_CONNECT) },
                         onOpenScanScreen = { navController.navigate(YowiRoutes.EMAIL_SCAN) },
                         onOpenHistoryScreen = { navController.navigate(YowiRoutes.HISTORY) },
@@ -354,6 +358,7 @@ fun YowiAuthenticatedShell(
                     ActionListScreen(
                         actionItemsState = actionItemsState,
                         actionSourcesState = actionSourcesState,
+                        accountEmailsByActionId = accountEmailsByActionId,
                         onOpenActionDetail = { id -> navController.navigate(YowiRoutes.actionDetail(id)) },
                         onToggleComplete = viewModel::toggleActionComplete
                     )
@@ -375,6 +380,7 @@ fun YowiAuthenticatedShell(
                 composable(YowiRoutes.REMINDERS) {
                     RemindersScreen(
                         remindersState = remindersState,
+                        accountEmailsByActionId = accountEmailsByActionId,
                         onSnoozeReminder = viewModel::snoozeReminder,
                         onToggleEnabled = viewModel::toggleReminderEnabled,
                         onOpenActionDetail = { id -> navController.navigate(YowiRoutes.actionDetail(id)) }
@@ -405,8 +411,15 @@ fun YowiAuthenticatedShell(
                     GmailConnectScreen(
                         gmailAccountsState = gmailAccountsState,
                         scanControl = scanControl,
+                        hasLocalImapCredentials = viewModel::hasLocalImapCredentials,
                         onConnectGmail = { viewModel.requestGmailConnectOrScan(context) },
-                        onDisconnectGmail = viewModel::disconnectGmail,
+                        onReconnectAccount = { account ->
+                            viewModel.requestGmailConnectOrScan(context, targetAccount = account)
+                        },
+                        onConnectImap = viewModel::connectImapAccount,
+                        onClearImapError = viewModel::clearImapDialogError,
+                        onDisconnectAccount = viewModel::disconnectEmailAccount,
+                        onRemoveAccount = viewModel::removeEmailAccount,
                         onGoToScan = { navController.navigate(YowiRoutes.EMAIL_SCAN) },
                         onBack = { navController.popBackStack() }
                     )
@@ -414,12 +427,14 @@ fun YowiAuthenticatedShell(
 
                 composable(YowiRoutes.EMAIL_SCAN) {
                     EmailScanScreen(
+                        gmailAccountsState = gmailAccountsState,
                         scanControl = scanControl,
                         scanJobsState = scanJobsState,
                         timezoneId = timezoneId,
                         onUpdateDateRange = viewModel::updateScanDateRange,
                         onStartScan = { scanType -> viewModel.startScan(context, scanType) },
                         onCancelScan = viewModel::cancelActiveScan,
+                        onManageAccounts = { navController.navigate(YowiRoutes.GMAIL_CONNECT) },
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -429,6 +444,7 @@ fun YowiAuthenticatedShell(
                         deliveriesState = deliveriesState,
                         historyState = allHistoryState,
                         emailsState = emailMessagesState,
+                        gmailAccountsState = gmailAccountsState,
                         onOpenActionDetail = { id -> navController.navigate(YowiRoutes.actionDetail(id)) },
                         onBack = { navController.popBackStack() }
                     )
@@ -453,6 +469,7 @@ fun YowiAuthenticatedShell(
                     ActionDetailScreen(
                         actionItem = actionItem,
                         sources = sources,
+                        sourceEmails = accountEmailsByActionId[actionId].orEmpty(),
                         reminders = reminders,
                         evidenceFlow = evidenceFlow,
                         verificationFlow = verificationFlow,

@@ -101,6 +101,7 @@ import com.example.ui.theme.YowiWarningBg
 @Composable
 fun RemindersScreen(
     remindersState: UiState<List<ReminderRecord>>,
+    accountEmailsByActionId: Map<String, List<String>> = emptyMap(),
     onSnoozeReminder: (ReminderRecord, Long) -> Unit,
     onToggleEnabled: (ReminderRecord, Boolean) -> Unit,
     onOpenActionDetail: (String) -> Unit
@@ -226,7 +227,13 @@ fun RemindersScreen(
                                         ReminderStatus.SNOOZED -> YowiWarningBg to YowiAmberAccent
                                         ReminderStatus.DISABLED -> YowiSoftGrayWell to YowiMutedSlate
                                     }
-                                    StatusChip(rem.statusEnum().label, bg, fg)
+                                    val sourceBadge = accountEmailsByActionId[rem.actionItemId]?.firstOrNull()
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusChip(rem.statusEnum().label, bg, fg)
+                                        if (sourceBadge != null) {
+                                            StatusChip(sourceBadge, YowiInfoBg, YowiInfoSky)
+                                        }
+                                    }
                                     Text(
                                         text = if (enabled) "Tap card for details" else "Paused",
                                         style = MaterialTheme.typography.labelSmall,
@@ -292,6 +299,7 @@ fun HistoryScreen(
     deliveriesState: UiState<List<NotificationDeliveryRecord>>,
     historyState: UiState<List<ActionHistoryRecord>>,
     emailsState: UiState<List<EmailMessageRecord>>,
+    gmailAccountsState: UiState<List<GmailAccount>> = UiState.Success(emptyList()),
     onOpenActionDetail: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -300,6 +308,8 @@ fun HistoryScreen(
     val deliveries = (deliveriesState as? UiState.Success)?.data.orEmpty()
     val histories = (historyState as? UiState.Success)?.data.orEmpty()
     val emails = (emailsState as? UiState.Success)?.data.orEmpty()
+    val accounts = (gmailAccountsState as? UiState.Success)?.data.orEmpty()
+    val emailByAccountId = remember(accounts) { accounts.associate { it.id to it.emailAddress } }
 
     Box(
         modifier = Modifier
@@ -477,7 +487,12 @@ fun HistoryScreen(
                                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(em.subject ?: "(No subject)", style = MaterialTheme.typography.titleSmall, color = YowiCharcoalInk)
-                                            Text("${em.senderName ?: em.senderEmail ?: "Unknown"} • ${em.receivedAtIso.take(16)}", style = MaterialTheme.typography.bodySmall, color = YowiMutedSlate)
+                                            val mailbox = emailByAccountId[em.gmailAccountId] ?: em.gmailAccountId
+                                            Text(
+                                                text = "$mailbox • ${em.senderName ?: em.senderEmail ?: "Unknown"} • ${em.receivedAtIso.take(16)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = YowiMutedSlate
+                                            )
                                         }
                                         Spacer(modifier = Modifier.width(8.dp))
                                         StatusChip(
@@ -531,8 +546,9 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val profile = (userProfileState as? UiState.Success)?.data
-    val gmailAccount = (gmailAccountsState as? UiState.Success)?.data?.firstOrNull()
-    val gmailStatus = gmailAccount?.statusEnum() ?: GmailConnectionStatus.DISCONNECTED
+    val accounts = (gmailAccountsState as? UiState.Success)?.data.orEmpty()
+    val activeAccountsCount = accounts.count { it.statusEnum() == GmailConnectionStatus.CONNECTED }
+    val hasAnyConnected = activeAccountsCount > 0
 
     var hasNotifPermission by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -609,17 +625,21 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Gmail Connection", style = MaterialTheme.typography.titleMedium, color = YowiCharcoalInk)
+                            Text("Connected Email Accounts", style = MaterialTheme.typography.titleMedium, color = YowiCharcoalInk)
                             Text(
-                                text = gmailAccount?.emailAddress ?: "Not connected",
+                                text = if (accounts.isEmpty()) {
+                                    "No accounts connected yet"
+                                } else {
+                                    accounts.joinToString(", ") { it.emailAddress }
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = YowiMutedSlate
                             )
                         }
                         StatusChip(
-                            text = gmailStatus.label,
-                            containerColor = if (gmailStatus == GmailConnectionStatus.CONNECTED) YowiSuccessBg else YowiWarningBg,
-                            contentColor = if (gmailStatus == GmailConnectionStatus.CONNECTED) YowiSuccessMint else YowiAmberAccent
+                            text = if (hasAnyConnected) "$activeAccountsCount active" else "Not connected",
+                            containerColor = if (hasAnyConnected) YowiSuccessBg else YowiWarningBg,
+                            contentColor = if (hasAnyConnected) YowiSuccessMint else YowiAmberAccent
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -634,7 +654,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.Email, contentDescription = null, tint = YowiDeepTeal, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Gmail Access", color = YowiDeepTeal)
+                            Text("Emails", color = YowiDeepTeal)
                         }
                         OutlinedButton(
                             onClick = onOpenScanScreen,

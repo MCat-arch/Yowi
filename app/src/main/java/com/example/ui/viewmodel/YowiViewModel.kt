@@ -13,9 +13,15 @@ import com.example.data.ai.FirebaseAiService
 import com.example.data.auth.GMAIL_READONLY_SCOPE
 import com.example.data.auth.GmailAuthHelper
 import com.example.data.auth.GmailAuthOutcome
+import com.example.data.email.EmailAccountHelper
+import com.example.data.email.ImapAccountConfig
+import com.example.data.email.ImapCredentialStore
+import com.example.data.email.ImapEmailClient
+import com.example.data.email.isImapAccount
 import com.example.data.firestore.YowiDataRepository
 import com.example.data.firestore.YowiFirestoreRepository
 import com.example.data.gmail.GmailApiClient
+import com.example.data.gmail.GmailErrorParser
 import com.example.data.gmail.MimeNormalizer
 import com.example.data.gmail.NormalizedEmail
 import com.example.data.model.ActionCategory
@@ -59,6 +65,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -83,10 +90,32 @@ data class ScanControlState(
     val processedCount: Int = 0,
     val failedCount: Int = 0,
     val actionableCount: Int = 0,
-    val statusText: String = "Choose a date range and scan your inbox.",
+    val currentAccountIndex: Int = 0,
+    val totalAccountsToScan: Int = 0,
+    val currentAccountEmail: String? = null,
+    val accountSummaries: List<String> = emptyList(),
+    val statusText: String = "Choose a date range and scan your connected inboxes.",
     val errorMessage: String? = null,
     val pendingConsentIntent: PendingIntent? = null,
-    val pendingScanType: String? = null
+    val pendingScanType: String? = null,
+    val pendingConsentAccountId: String? = null,
+    val pendingConsentAccountEmail: String? = null,
+    val isConnectingImap: Boolean = false,
+    val imapDialogError: String? = null
+)
+
+private data class MultiScanSession(
+    val scanType: String,
+    val startDateIso: String,
+    val endDateIso: String,
+    val accounts: List<GmailAccount>,
+    var nextIndex: Int = 0,
+    var totalDiscovered: Int = 0,
+    var totalProcessed: Int = 0,
+    var totalFailed: Int = 0,
+    var totalActionable: Int = 0,
+    val accountSummaries: MutableList<String> = mutableListOf(),
+    var firstError: String? = null
 )
 
 private fun defaultStartDateIso(): String {
@@ -98,12 +127,33 @@ private fun defaultEndDateIso(): String {
     return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 }
 
+internal fun buildAccountEmailsByActionMap(
+    sources: List<ActionSource>,
+    emails: List<EmailMessageRecord>,
+    accounts: List<GmailAccount>
+): Map<String, List<String>> {
+    if (sources.isEmpty() || accounts.isEmpty()) return emptyMap()
+    val emailByAccountId = accounts.associate { it.id to it.emailAddress }
+    val accountIdByEmailDocId = emails.associate { it.id to it.gmailAccountId }
+    val sortedAccountIds = accounts.map { it.id }.sortedByDescending { it.length }
+
+    return sources.groupBy { it.actionItemId }.mapValues { (_, actionSources) ->
+        actionSources.mapNotNull { src ->
+            val acctId = accountIdByEmailDocId[src.emailMessageId]
+                ?: sortedAccountIds.firstOrNull { src.emailMessageId.startsWith("${it}_") }
+            acctId?.let { emailByAccountId[it] }
+        }.distinct()
+    }
+}
+
 class YowiViewModel(
     private val appContext: Context,
     private val userId: String,
     private val repository: YowiDataRepository = YowiFirestoreRepository(appContext),
     private val aiService: FirebaseAiService = FirebaseAiService()
 ) : ViewModel() {
+
+    private val imapStore = ImapCredentialStore(appContext)
 
     private fun <T> Flow<T>.asUiState(errorFallback: String): StateFlow<UiState<T>> =
         map<T, UiState<T>> { UiState.Success(it) }
@@ -125,7 +175,7 @@ class YowiViewModel(
         repository.observeUserProfile().asUiState("Failed to load profile")
 
     val gmailAccountsState: StateFlow<UiState<List<GmailAccount>>> =
-        repository.observeGmailAccounts().asUiState("Failed to load Gmail connection")
+        repository.observeGmailAccounts().asUiState("Failed to load email accounts")
 
     val scanJobsState: StateFlow<UiState<List<ScanJob>>> =
         repository.observeScanJobs().asUiState("Failed to load scan jobs")
@@ -151,6 +201,22 @@ class YowiViewModel(
     val chatMessagesState: StateFlow<UiState<List<ChatMessageRecord>>> =
         repository.observeChatMessages(DEFAULT_CONVERSATION_ID).asUiState("Failed to load assistant chat")
 
+    val accountEmailsByActionId: StateFlow<Map<String, List<String>>> = combine(
+        actionSourcesState,
+        emailMessagesState,
+        gmailAccountsState
+    ) { sourcesUi, emailsUi, accountsUi ->
+        buildAccountEmailsByActionMap(
+            sources = (sourcesUi as? UiState.Success)?.data.orEmpty(),
+            emails = (emailsUi as? UiState.Success)?.data.orEmpty(),
+            accounts = (accountsUi as? UiState.Success)?.data.orEmpty()
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptyMap()
+    )
+
     private val _scanControl = MutableStateFlow(ScanControlState())
     val scanControl: StateFlow<ScanControlState> = _scanControl.asStateFlow()
 
@@ -167,6 +233,7 @@ class YowiViewModel(
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     private var activeScanJobCoroutine: Job? = null
+    private var activeMultiScanSession: MultiScanSession? = null
 
     init {
         viewModelScope.launch {
@@ -192,6 +259,10 @@ class YowiViewModel(
         _draftPreview.value = null
     }
 
+    fun clearImapDialogError() {
+        _scanControl.update { it.copy(imapDialogError = null) }
+    }
+
     fun updateScanDateRange(startIso: String, endIso: String) {
         _scanControl.update {
             it.copy(
@@ -206,62 +277,27 @@ class YowiViewModel(
         _scanControl.update { it.copy(pendingConsentIntent = null) }
     }
 
-    fun handleGmailAuthorized(
-        accessToken: String,
-        grantedScopes: List<String>,
-        autoStartScanType: String? = null
-    ) {
-        viewModelScope.launch {
-            try {
-                val profile = GmailApiClient.api.getProfile("Bearer $accessToken")
-                val authEmail = profile.emailAddress.ifBlank {
-                    Firebase.auth.currentUser?.email ?: "gmail-user@gmail.com"
-                }
-                repository.upsertGmailAccount(
-                    accountId = "primary",
-                    googleAccountSubject = userId,
-                    emailAddress = authEmail,
-                    connectionStatus = GmailConnectionStatus.CONNECTED,
-                    grantedScopes = grantedScopes.ifEmpty { listOf(GMAIL_READONLY_SCOPE) },
-                    historyId = profile.historyId,
-                    markSyncedNow = false
-                )
-                _statusBanner.value = "Gmail connected: $authEmail"
-                if (autoStartScanType != null) {
-                    launchScanWithToken(
-                        accessToken = accessToken,
-                        startDateIso = _scanControl.value.periodStartDateIso,
-                        endDateIso = _scanControl.value.periodEndDateIso,
-                        scanType = autoStartScanType
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to verify Gmail profile after authorization", e)
-                repository.upsertGmailAccount(
-                    accountId = "primary",
-                    googleAccountSubject = userId,
-                    emailAddress = Firebase.auth.currentUser?.email ?: "unknown@gmail.com",
-                    connectionStatus = GmailConnectionStatus.ERROR,
-                    grantedScopes = grantedScopes
-                )
-                _scanControl.update {
-                    it.copy(errorMessage = e.localizedMessage ?: "Failed to reach Gmail API.")
-                }
-            }
-        }
-    }
+    fun hasLocalImapCredentials(accountId: String): Boolean = imapStore.hasConfig(accountId)
 
     fun requestGmailConnectOrScan(
         context: Context,
-        startScanAfterConnect: String? = null
+        startScanAfterConnect: String? = null,
+        targetAccount: GmailAccount? = null
     ) {
         viewModelScope.launch {
-            _scanControl.update { it.copy(errorMessage = null, pendingScanType = startScanAfterConnect) }
-            when (val outcome = GmailAuthHelper.requestOrRefreshAuthorization(context)) {
+            val targetEmail = targetAccount?.emailAddress?.takeIf { it.contains("@") }
+            _scanControl.update {
+                it.copy(
+                    errorMessage = null,
+                    pendingScanType = startScanAfterConnect,
+                    pendingConsentAccountId = targetAccount?.id,
+                    pendingConsentAccountEmail = targetEmail
+                )
+            }
+            when (val outcome = GmailAuthHelper.requestOrRefreshAuthorization(context, targetEmail = targetEmail)) {
                 is GmailAuthOutcome.Authorized -> {
                     handleGmailAuthorized(
+                        context = context,
                         accessToken = outcome.accessToken,
                         grantedScopes = outcome.grantedScopes,
                         autoStartScanType = startScanAfterConnect
@@ -271,44 +307,268 @@ class YowiViewModel(
                     _scanControl.update {
                         it.copy(
                             pendingConsentIntent = outcome.pendingIntent,
-                            pendingScanType = startScanAfterConnect
+                            pendingScanType = startScanAfterConnect,
+                            pendingConsentAccountId = targetAccount?.id,
+                            pendingConsentAccountEmail = targetEmail
                         )
                     }
                 }
                 is GmailAuthOutcome.Error -> {
-                    repository.updateGmailConnectionStatus("primary", GmailConnectionStatus.AUTHORIZATION_REQUIRED)
-                    _scanControl.update { it.copy(errorMessage = outcome.message) }
+                    if (targetAccount != null) {
+                        repository.updateGmailConnectionStatus(targetAccount.id, GmailConnectionStatus.AUTHORIZATION_REQUIRED)
+                    }
+                    _scanControl.update {
+                        it.copy(
+                            pendingScanType = null,
+                            pendingConsentAccountId = null,
+                            pendingConsentAccountEmail = null,
+                            errorMessage = outcome.message
+                        )
+                    }
                 }
             }
         }
     }
 
-    fun onGmailConsentDenied(message: String) {
+    fun handleGmailAuthorized(
+        context: Context,
+        accessToken: String,
+        grantedScopes: List<String>,
+        autoStartScanType: String? = null
+    ) {
+        val pendingSession = activeMultiScanSession
+        if (pendingSession != null) {
+            resumeMultiScanAfterGmailConsent(context, pendingSession, accessToken, grantedScopes)
+            return
+        }
+
+        val targetId = _scanControl.value.pendingConsentAccountId
+        val fallbackEmail = _scanControl.value.pendingConsentAccountEmail
+            ?: Firebase.auth.currentUser?.email
+            ?: "gmail-user@gmail.com"
+
         viewModelScope.launch {
-            repository.updateGmailConnectionStatus("primary", GmailConnectionStatus.AUTHORIZATION_REQUIRED)
+            try {
+                val profile = GmailApiClient.api.getProfile("Bearer $accessToken")
+                val authEmail = profile.emailAddress.ifBlank { fallbackEmail }
+                val accountId = targetId ?: EmailAccountHelper.buildAccountId(authEmail, isImap = false)
+                repository.upsertGmailAccount(
+                    accountId = accountId,
+                    googleAccountSubject = userId,
+                    emailAddress = authEmail,
+                    connectionStatus = GmailConnectionStatus.CONNECTED,
+                    grantedScopes = grantedScopes.ifEmpty { listOf(GMAIL_READONLY_SCOPE) },
+                    historyId = profile.historyId,
+                    markSyncedNow = false
+                )
+                _scanControl.update {
+                    it.copy(
+                        pendingConsentAccountId = null,
+                        pendingConsentAccountEmail = null,
+                        errorMessage = null
+                    )
+                }
+                _statusBanner.value = "Gmail connected: $authEmail"
+
+                if (autoStartScanType != null) {
+                    val savedAccount = GmailAccount(
+                        id = accountId,
+                        googleAccountSubject = userId,
+                        emailAddress = authEmail,
+                        connectionStatus = GmailConnectionStatus.CONNECTED.wireValue,
+                        grantedScopes = grantedScopes.ifEmpty { listOf(GMAIL_READONLY_SCOPE) },
+                        historyId = profile.historyId
+                    )
+                    beginMultiScanSession(
+                        context = context,
+                        scanType = autoStartScanType,
+                        accounts = listOf(savedAccount),
+                        preauthorizedAccountId = accountId,
+                        preauthorizedToken = accessToken
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                val parsed = GmailErrorParser.parseHttpException(e, fallbackEmail)
+                val failAccountId = targetId ?: EmailAccountHelper.buildAccountId(fallbackEmail, isImap = false)
+                repository.upsertGmailAccount(
+                    accountId = failAccountId,
+                    googleAccountSubject = userId,
+                    emailAddress = fallbackEmail,
+                    connectionStatus = if (e.code() == 401) GmailConnectionStatus.EXPIRED else GmailConnectionStatus.ERROR,
+                    grantedScopes = grantedScopes
+                )
+                _scanControl.update {
+                    it.copy(
+                        pendingConsentAccountId = null,
+                        pendingConsentAccountEmail = null,
+                        pendingScanType = null,
+                        errorMessage = parsed.userFriendlyMessage
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to verify Gmail profile after authorization", e)
+                val failAccountId = targetId ?: EmailAccountHelper.buildAccountId(fallbackEmail, isImap = false)
+                repository.upsertGmailAccount(
+                    accountId = failAccountId,
+                    googleAccountSubject = userId,
+                    emailAddress = fallbackEmail,
+                    connectionStatus = GmailConnectionStatus.ERROR,
+                    grantedScopes = grantedScopes
+                )
+                _scanControl.update {
+                    it.copy(
+                        pendingConsentAccountId = null,
+                        pendingConsentAccountEmail = null,
+                        pendingScanType = null,
+                        errorMessage = e.localizedMessage ?: "Failed to reach Gmail API."
+                    )
+                }
+            }
+        }
+    }
+
+    fun onGmailConsentDenied(context: Context, message: String) {
+        val pendingSession = activeMultiScanSession
+        if (pendingSession != null && pendingSession.nextIndex < pendingSession.accounts.size) {
+            val idx = pendingSession.nextIndex
+            val account = pendingSession.accounts[idx]
+            activeScanJobCoroutine?.cancel()
+            activeScanJobCoroutine = viewModelScope.launch {
+                repository.updateGmailConnectionStatus(account.id, GmailConnectionStatus.AUTHORIZATION_REQUIRED)
+                val msg = "${account.emailAddress}: $message"
+                pendingSession.accountSummaries.add(msg)
+                if (pendingSession.firstError == null) pendingSession.firstError = msg
+                pendingSession.nextIndex = idx + 1
+                _scanControl.update {
+                    it.copy(
+                        pendingConsentIntent = null,
+                        pendingConsentAccountId = null,
+                        pendingConsentAccountEmail = null,
+                        accountSummaries = pendingSession.accountSummaries.toList()
+                    )
+                }
+                runMultiScanQueue(context, pendingSession)
+            }
+            return
+        }
+
+        val targetId = _scanControl.value.pendingConsentAccountId
+        viewModelScope.launch {
+            if (targetId != null) {
+                repository.updateGmailConnectionStatus(targetId, GmailConnectionStatus.AUTHORIZATION_REQUIRED)
+            }
             _scanControl.update {
                 it.copy(
                     pendingConsentIntent = null,
                     pendingScanType = null,
+                    pendingConsentAccountId = null,
+                    pendingConsentAccountEmail = null,
                     errorMessage = message
                 )
             }
         }
     }
 
-    fun disconnectGmail() {
+    fun connectImapAccount(
+        email: String,
+        host: String,
+        port: Int,
+        useStartTls: Boolean,
+        password: String,
+        onSuccess: () -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        val cleanHost = host.trim()
+        if (!cleanEmail.contains("@") || cleanHost.isEmpty() || port !in 1..65535 || password.isBlank()) {
+            _scanControl.update {
+                it.copy(imapDialogError = "Please enter a valid email, IMAP host, port, and App Password.")
+            }
+            return
+        }
+
         viewModelScope.launch {
-            repository.updateGmailConnectionStatus("primary", GmailConnectionStatus.DISCONNECTED)
-            _statusBanner.value = "Gmail access disconnected. Your saved Action Items remain intact."
+            _scanControl.update { it.copy(isConnectingImap = true, imapDialogError = null, errorMessage = null) }
+            val accountId = EmailAccountHelper.buildAccountId(cleanEmail, isImap = true)
+            val config = ImapAccountConfig(
+                accountId = accountId,
+                emailAddress = cleanEmail,
+                host = cleanHost,
+                port = port,
+                useStartTls = useStartTls,
+                password = password
+            )
+            ImapEmailClient.verifyConnection(config)
+                .onSuccess {
+                    imapStore.saveConfig(config)
+                    val scopeTags = EmailAccountHelper.buildImapScopeTags(cleanHost, port, useStartTls)
+                    repository.upsertGmailAccount(
+                        accountId = accountId,
+                        googleAccountSubject = userId,
+                        emailAddress = cleanEmail,
+                        connectionStatus = GmailConnectionStatus.CONNECTED,
+                        grantedScopes = scopeTags,
+                        historyId = null,
+                        markSyncedNow = false
+                    ).onSuccess {
+                        _scanControl.update { it.copy(isConnectingImap = false, imapDialogError = null) }
+                        _statusBanner.value = "IMAP email connected: $cleanEmail"
+                        onSuccess()
+                    }.onFailure { err ->
+                        _scanControl.update {
+                            it.copy(
+                                isConnectingImap = false,
+                                imapDialogError = err.localizedMessage ?: "Failed to save email account."
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _scanControl.update {
+                        it.copy(
+                            isConnectingImap = false,
+                            imapDialogError = err.localizedMessage ?: "IMAP verification failed."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun disconnectEmailAccount(account: GmailAccount) {
+        viewModelScope.launch {
+            repository.updateGmailConnectionStatus(account.id, GmailConnectionStatus.DISCONNECTED)
+            _statusBanner.value = "Disconnected ${account.emailAddress}. Saved Action Items remain intact."
+        }
+    }
+
+    fun removeEmailAccount(account: GmailAccount) {
+        viewModelScope.launch {
+            if (account.isImapAccount()) {
+                imapStore.deleteConfig(account.id)
+            }
+            repository.deleteEmailAccount(account.id)
+                .onSuccess {
+                    _statusBanner.value = "Removed ${account.emailAddress}. Saved Action Items remain intact."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "Could not remove account: ${err.localizedMessage}"
+                }
         }
     }
 
     fun cancelActiveScan() {
         activeScanJobCoroutine?.cancel()
         activeScanJobCoroutine = null
+        activeMultiScanSession = null
         _scanControl.update {
             it.copy(
                 isScanning = false,
+                pendingConsentIntent = null,
+                pendingScanType = null,
+                pendingConsentAccountId = null,
+                pendingConsentAccountEmail = null,
+                currentAccountEmail = null,
                 statusText = "Scan cancelled by user."
             )
         }
@@ -316,136 +576,338 @@ class YowiViewModel(
 
     fun startScan(context: Context, scanType: String = "initial_scan") {
         if (_scanControl.value.isScanning) return
-        requestGmailConnectOrScan(context, startScanAfterConnect = scanType)
+        viewModelScope.launch {
+            val allAccounts = (gmailAccountsState.value as? UiState.Success)?.data
+                ?: repository.observeGmailAccounts().firstOrNull().orEmpty()
+            val scannableAccounts = allAccounts.filter {
+                it.statusEnum() != GmailConnectionStatus.DISCONNECTED
+            }
+
+            when {
+                allAccounts.isEmpty() -> {
+                    requestGmailConnectOrScan(context, startScanAfterConnect = scanType)
+                }
+                scannableAccounts.isEmpty() -> {
+                    _scanControl.update {
+                        it.copy(errorMessage = "All connected email accounts are currently disconnected. Reconnect an account in Connected Emails first.")
+                    }
+                }
+                else -> {
+                    beginMultiScanSession(
+                        context = context,
+                        scanType = scanType,
+                        accounts = scannableAccounts
+                    )
+                }
+            }
+        }
     }
 
-    private fun launchScanWithToken(
-        accessToken: String,
-        startDateIso: String,
-        endDateIso: String,
-        scanType: String
+    private fun beginMultiScanSession(
+        context: Context,
+        scanType: String,
+        accounts: List<GmailAccount>,
+        preauthorizedAccountId: String? = null,
+        preauthorizedToken: String? = null
     ) {
+        val control = _scanControl.value
+        val session = MultiScanSession(
+            scanType = scanType,
+            startDateIso = control.periodStartDateIso,
+            endDateIso = control.periodEndDateIso,
+            accounts = accounts
+        )
+        activeMultiScanSession = session
+        _scanControl.update {
+            it.copy(
+                isScanning = true,
+                discoveredCount = 0,
+                processedCount = 0,
+                failedCount = 0,
+                actionableCount = 0,
+                currentAccountIndex = 0,
+                totalAccountsToScan = accounts.size,
+                currentAccountEmail = accounts.firstOrNull()?.emailAddress,
+                accountSummaries = emptyList(),
+                statusText = "Preparing sequential scan across ${accounts.size} account(s)...",
+                errorMessage = null
+            )
+        }
+
         activeScanJobCoroutine?.cancel()
         activeScanJobCoroutine = viewModelScope.launch {
-            val profile = (userProfileState.value as? UiState.Success)?.data
-            val tzId = profile?.timezone?.takeIf { it.isNotBlank() } ?: TimeZone.getDefault().id
-            val quietStart = profile?.quietHoursStart ?: 22
-            val quietEnd = profile?.quietHoursEnd ?: 7
-            val window = GmailApiClient.buildPeriodWindow(startDateIso, endDateIso, tzId)
-
-            val jobIdResult = repository.createScanJob(
-                gmailAccountId = "primary",
-                scanType = scanType,
-                periodStartIso = window.startIso,
-                periodEndIso = window.endIso,
-                timezone = tzId
+            runMultiScanQueue(
+                context = context,
+                session = session,
+                preauthorizedAccountId = preauthorizedAccountId,
+                preauthorizedToken = preauthorizedToken
             )
-            val jobId = jobIdResult.getOrNull() ?: "scan_local"
+        }
+    }
+
+    private fun resumeMultiScanAfterGmailConsent(
+        context: Context,
+        session: MultiScanSession,
+        accessToken: String,
+        grantedScopes: List<String>
+    ) {
+        val idx = session.nextIndex
+        val account = session.accounts.getOrNull(idx) ?: return
+        activeScanJobCoroutine?.cancel()
+        activeScanJobCoroutine = viewModelScope.launch {
+            try {
+                val profile = GmailApiClient.api.getProfile("Bearer $accessToken")
+                val resolvedEmail = profile.emailAddress.ifBlank { account.emailAddress }
+                val updatedAccount = account.copy(
+                    emailAddress = resolvedEmail,
+                    connectionStatus = GmailConnectionStatus.CONNECTED.wireValue,
+                    grantedScopes = grantedScopes.ifEmpty { listOf(GMAIL_READONLY_SCOPE) },
+                    historyId = profile.historyId
+                )
+                repository.upsertGmailAccount(
+                    accountId = account.id,
+                    googleAccountSubject = userId,
+                    emailAddress = resolvedEmail,
+                    connectionStatus = GmailConnectionStatus.CONNECTED,
+                    grantedScopes = updatedAccount.grantedScopes,
+                    historyId = profile.historyId,
+                    markSyncedNow = false
+                )
+                _scanControl.update {
+                    it.copy(
+                        pendingConsentAccountId = null,
+                        pendingConsentAccountEmail = null
+                    )
+                }
+                scanGmailOAuthAccount(session, idx, updatedAccount, accessToken)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                val parsed = GmailErrorParser.parseHttpException(e, account.emailAddress)
+                val nextStatus = if (e.code() == 401) GmailConnectionStatus.EXPIRED else GmailConnectionStatus.ERROR
+                repository.updateGmailConnectionStatus(account.id, nextStatus)
+                session.accountSummaries.add("${account.emailAddress}: ${parsed.userFriendlyMessage}")
+                if (session.firstError == null) session.firstError = parsed.userFriendlyMessage
+            } catch (e: Exception) {
+                repository.updateGmailConnectionStatus(account.id, GmailConnectionStatus.ERROR)
+                val msg = e.localizedMessage ?: "Failed to scan ${account.emailAddress}."
+                session.accountSummaries.add("${account.emailAddress}: $msg")
+                if (session.firstError == null) session.firstError = msg
+            }
+
+            session.nextIndex = idx + 1
+            runMultiScanQueue(context, session)
+        }
+    }
+
+    private suspend fun runMultiScanQueue(
+        context: Context,
+        session: MultiScanSession,
+        preauthorizedAccountId: String? = null,
+        preauthorizedToken: String? = null
+    ) {
+        while (session.nextIndex < session.accounts.size) {
+            val idx = session.nextIndex
+            val account = session.accounts[idx]
 
             _scanControl.update {
                 it.copy(
                     isScanning = true,
-                    discoveredCount = 0,
-                    processedCount = 0,
-                    failedCount = 0,
-                    actionableCount = 0,
-                    statusText = "Discovering emails in selected window...",
-                    errorMessage = null
+                    currentAccountIndex = idx + 1,
+                    totalAccountsToScan = session.accounts.size,
+                    currentAccountEmail = account.emailAddress,
+                    accountSummaries = session.accountSummaries.toList(),
+                    statusText = "Account ${idx + 1} of ${session.accounts.size}: ${account.emailAddress}..."
                 )
             }
 
-            var discovered = 0L
-            var processed = 0L
-            var failed = 0L
-            var actionable = 0L
+            if (account.isImapAccount()) {
+                val config = imapStore.getConfig(account.id)
+                if (config == null) {
+                    repository.updateGmailConnectionStatus(account.id, GmailConnectionStatus.AUTHORIZATION_REQUIRED)
+                    val msg = "${account.emailAddress} (IMAP): Missing saved App Password on this device. Tap Reconnect to enter it."
+                    session.accountSummaries.add(msg)
+                    if (session.firstError == null) session.firstError = msg
+                } else {
+                    scanImapAccount(session, idx, account, config)
+                }
+                session.nextIndex = idx + 1
+            } else {
+                val token = if (preauthorizedAccountId == account.id && !preauthorizedToken.isNullOrBlank()) {
+                    preauthorizedToken
+                } else {
+                    val targetEmail = if (account.id == "primary" && !account.emailAddress.contains("@")) {
+                        null
+                    } else {
+                        account.emailAddress
+                    }
+                    when (val outcome = GmailAuthHelper.requestOrRefreshAuthorization(context, targetEmail = targetEmail)) {
+                        is GmailAuthOutcome.Authorized -> outcome.accessToken
+                        is GmailAuthOutcome.NeedsUserConsent -> {
+                            _scanControl.update {
+                                it.copy(
+                                    pendingConsentIntent = outcome.pendingIntent,
+                                    pendingScanType = session.scanType,
+                                    pendingConsentAccountId = account.id,
+                                    pendingConsentAccountEmail = account.emailAddress,
+                                    statusText = "Waiting for Gmail permission (${idx + 1}/${session.accounts.size}): ${account.emailAddress}"
+                                )
+                            }
+                            return
+                        }
+                        is GmailAuthOutcome.Error -> {
+                            repository.updateGmailConnectionStatus(account.id, GmailConnectionStatus.AUTHORIZATION_REQUIRED)
+                            val msg = "${account.emailAddress}: ${outcome.message}"
+                            session.accountSummaries.add(msg)
+                            if (session.firstError == null) session.firstError = msg
+                            null
+                        }
+                    }
+                }
 
-            try {
-                val stubs = mutableListOf<com.example.data.gmail.GmailMessageStub>()
-                var pageToken: String? = null
-                var pageGuard = 0
-                do {
-                    pageGuard++
-                    val resp = GmailApiClient.api.listMessages(
-                        bearerToken = "Bearer $accessToken",
-                        query = window.gmailQuery,
-                        pageToken = pageToken,
-                        maxResults = 50,
-                        includeSpamTrash = false
+                if (token != null) {
+                    scanGmailOAuthAccount(session, idx, account, token)
+                }
+                session.nextIndex = idx + 1
+            }
+        }
+
+        // All accounts processed
+        activeMultiScanSession = null
+        activeScanJobCoroutine = null
+        _scanControl.update {
+            it.copy(
+                isScanning = false,
+                currentAccountEmail = null,
+                pendingScanType = null,
+                pendingConsentAccountId = null,
+                pendingConsentAccountEmail = null,
+                accountSummaries = session.accountSummaries.toList(),
+                errorMessage = session.firstError,
+                statusText = if (session.firstError != null && session.totalProcessed == 0) {
+                    session.firstError!!
+                } else {
+                    "Scanned ${session.accounts.size} account(s): ${session.totalActionable} actions updated from ${session.totalProcessed} emails."
+                }
+            )
+        }
+    }
+
+    private suspend fun scanGmailOAuthAccount(
+        session: MultiScanSession,
+        accountIdx: Int,
+        account: GmailAccount,
+        accessToken: String
+    ) {
+        val profile = (userProfileState.value as? UiState.Success)?.data
+        val tzId = profile?.timezone?.takeIf { it.isNotBlank() } ?: TimeZone.getDefault().id
+        val quietStart = profile?.quietHoursStart ?: 22
+        val quietEnd = profile?.quietHoursEnd ?: 7
+        val window = GmailApiClient.buildPeriodWindow(session.startDateIso, session.endDateIso, tzId)
+
+        val jobId = repository.createScanJob(
+            gmailAccountId = account.id,
+            scanType = session.scanType,
+            periodStartIso = window.startIso,
+            periodEndIso = window.endIso,
+            timezone = tzId
+        ).getOrNull() ?: "scan_local"
+
+        var discovered = 0L
+        var processed = 0L
+        var failed = 0L
+        var actionable = 0L
+        var appCheckErrorMsg: String? = null
+
+        try {
+            val stubs = mutableListOf<com.example.data.gmail.GmailMessageStub>()
+            var pageToken: String? = null
+            var pageGuard = 0
+            do {
+                pageGuard++
+                val resp = GmailApiClient.api.listMessages(
+                    bearerToken = "Bearer $accessToken",
+                    query = window.gmailQuery,
+                    pageToken = pageToken,
+                    maxResults = 50,
+                    includeSpamTrash = false
+                )
+                resp.messages?.let { stubs.addAll(it) }
+                pageToken = resp.nextPageToken
+                _scanControl.update {
+                    it.copy(
+                        discoveredCount = session.totalDiscovered + stubs.size,
+                        statusText = "[${accountIdx + 1}/${session.accounts.size}] ${account.emailAddress}: found ${stubs.size} messages..."
                     )
-                    resp.messages?.let { stubs.addAll(it) }
-                    pageToken = resp.nextPageToken
+                }
+            } while (!pageToken.isNullOrBlank() && pageGuard < 10)
+
+            discovered = stubs.size.toLong()
+            session.totalDiscovered += stubs.size
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = ScanJobStatus.RUNNING,
+                totalDiscovered = discovered,
+                totalProcessed = 0L,
+                totalFailed = 0L,
+                actionableCount = 0L
+            )
+
+            val workingActions = ((actionItemsState.value as? UiState.Success)?.data
+                ?: repository.observeActionItems().firstOrNull().orEmpty()).toMutableList()
+            val workingSources = ((actionSourcesState.value as? UiState.Success)?.data
+                ?: repository.observeAllActionSources().firstOrNull().orEmpty()).toMutableList()
+            val existingReminders = ((remindersState.value as? UiState.Success)?.data
+                ?: repository.observeReminders().firstOrNull().orEmpty()).toMutableList()
+
+            for ((msgIdx, stub) in stubs.withIndex()) {
+                val docId = YowiFirestoreRepository.sanitizeId("${account.id}_${stub.id}")
+                val existingMsg = repository.getEmailMessage(docId)
+                if (existingMsg != null && existingMsg.processingStatus == "processed" && session.scanType != "manual_rescan") {
+                    processed++
+                    session.totalProcessed++
                     _scanControl.update {
                         it.copy(
-                            discoveredCount = stubs.size,
-                            statusText = "Found ${stubs.size} candidate messages..."
+                            processedCount = session.totalProcessed,
+                            statusText = "[${accountIdx + 1}/${session.accounts.size}] ${account.emailAddress}: skipped processed (${msgIdx + 1}/${stubs.size})"
                         )
                     }
-                } while (!pageToken.isNullOrBlank() && pageGuard < 10)
+                    continue
+                }
 
-                discovered = stubs.size.toLong()
-                repository.updateScanJobProgress(
-                    jobId = jobId,
-                    status = ScanJobStatus.RUNNING,
-                    totalDiscovered = discovered,
-                    totalProcessed = 0L,
-                    totalFailed = 0L,
-                    actionableCount = 0L
-                )
+                _scanControl.update {
+                    it.copy(
+                        statusText = "[${accountIdx + 1}/${session.accounts.size}] ${account.emailAddress}: analyzing ${msgIdx + 1}/${stubs.size}..."
+                    )
+                }
 
-                // Maintain mutable working snapshots across emails in this scan batch
-                val workingActions = ((actionItemsState.value as? UiState.Success)?.data
-                    ?: repository.observeActionItems().firstOrNull().orEmpty()).toMutableList()
-                val workingSources = ((actionSourcesState.value as? UiState.Success)?.data
-                    ?: repository.observeAllActionSources().firstOrNull().orEmpty()).toMutableList()
-                val existingReminders = ((remindersState.value as? UiState.Success)?.data
-                    ?: repository.observeReminders().firstOrNull().orEmpty()).toMutableList()
+                try {
+                    val fullMsg = GmailApiClient.api.getMessage("Bearer $accessToken", stub.id, "full")
+                    val labels = fullMsg.labelIds.orEmpty()
+                    val normalized = MimeNormalizer.normalize(fullMsg, tzId)
 
-                for ((index, stub) in stubs.withIndex()) {
-                    val docId = YowiFirestoreRepository.sanitizeId("primary_${stub.id}")
-                    val existingMsg = repository.getEmailMessage(docId)
-                    if (existingMsg != null && existingMsg.processingStatus == "processed" && scanType != "manual_rescan") {
-                        processed++
-                        _scanControl.update {
-                            it.copy(
-                                processedCount = processed.toInt(),
-                                statusText = "Skipping already processed (${index + 1}/${stubs.size})"
-                            )
-                        }
-                        continue
-                    }
-
-                    _scanControl.update {
-                        it.copy(statusText = "Analyzing email ${index + 1} of ${stubs.size}...")
-                    }
-
-                    try {
-                        val fullMsg = GmailApiClient.api.getMessage("Bearer $accessToken", stub.id, "full")
-                        val labels = fullMsg.labelIds.orEmpty()
-                        val normalized = MimeNormalizer.normalize(fullMsg, tzId)
-
-                        if (MimeNormalizer.isSpamOrTrash(labels) || !MimeNormalizer.isWithinWindow(normalized.receivedEpochMs, window)) {
-                            repository.upsertEmailMessage(
-                                EmailMessageRecord(
-                                    gmailAccountId = "primary",
-                                    gmailMessageId = normalized.gmailMessageId,
-                                    gmailThreadId = normalized.gmailThreadId,
-                                    senderName = normalized.senderName,
-                                    senderEmail = normalized.senderEmail,
-                                    subject = normalized.subject,
-                                    receivedAtIso = normalized.receivedAtIso,
-                                    receivedEpochMs = normalized.receivedEpochMs,
-                                    labels = normalized.labels,
-                                    snippet = normalized.snippet,
-                                    processingStatus = "skipped"
-                                )
-                            )
-                            processed++
-                            continue
-                        }
-
+                    if (MimeNormalizer.isSpamOrTrash(labels) || !MimeNormalizer.isWithinWindow(normalized.receivedEpochMs, window)) {
                         repository.upsertEmailMessage(
                             EmailMessageRecord(
-                                gmailAccountId = "primary",
+                                gmailAccountId = account.id,
+                                gmailMessageId = normalized.gmailMessageId,
+                                gmailThreadId = normalized.gmailThreadId,
+                                senderName = normalized.senderName,
+                                senderEmail = normalized.senderEmail,
+                                subject = normalized.subject,
+                                receivedAtIso = normalized.receivedAtIso,
+                                receivedEpochMs = normalized.receivedEpochMs,
+                                labels = normalized.labels,
+                                snippet = normalized.snippet,
+                                processingStatus = "skipped"
+                            )
+                        )
+                        processed++
+                        session.totalProcessed++
+                    } else {
+                        repository.upsertEmailMessage(
+                            EmailMessageRecord(
+                                gmailAccountId = account.id,
                                 gmailMessageId = normalized.gmailMessageId,
                                 gmailThreadId = normalized.gmailThreadId,
                                 senderName = normalized.senderName,
@@ -461,6 +923,8 @@ class YowiViewModel(
 
                         val aiOutcome = aiService.analyzeEmail(normalized, tzId).getOrThrow()
                         val becameActionable = processNormalizedEmail(
+                            accountId = account.id,
+                            accountEmail = account.emailAddress,
                             normalized = normalized,
                             aiOutcome = aiOutcome,
                             docId = docId,
@@ -472,139 +936,367 @@ class YowiViewModel(
                             workingSources = workingSources,
                             existingReminders = existingReminders
                         )
-                        if (becameActionable) actionable++
+                        if (becameActionable) {
+                            actionable++
+                            session.totalActionable++
+                        }
                         processed++
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: HttpException) {
-                        if (e.code() == 401 || e.code() == 403) throw e
-                        failed++
-                        repository.upsertEmailMessage(
-                            EmailMessageRecord(
-                                gmailAccountId = "primary",
-                                gmailMessageId = stub.id,
-                                gmailThreadId = stub.threadId,
-                                receivedAtIso = window.startIso,
-                                receivedEpochMs = window.startEpochMs,
-                                labels = emptyList(),
-                                processingStatus = "failed",
-                                errorCode = "HTTP_${e.code()}"
-                            )
-                        )
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed to process message ${stub.id}", e)
-                        failed++
-                        repository.upsertEmailMessage(
-                            EmailMessageRecord(
-                                gmailAccountId = "primary",
-                                gmailMessageId = stub.id,
-                                gmailThreadId = stub.threadId,
-                                receivedAtIso = window.startIso,
-                                receivedEpochMs = window.startEpochMs,
-                                labels = emptyList(),
-                                processingStatus = "failed",
-                                errorCode = (e.javaClass.simpleName ?: "PROCESS_ERR").take(64)
-                            )
-                        )
+                        session.totalProcessed++
                     }
-
-                    _scanControl.update {
-                        it.copy(
-                            processedCount = processed.toInt(),
-                            failedCount = failed.toInt(),
-                            actionableCount = actionable.toInt()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: HttpException) {
+                    if (e.code() == 401 || e.code() == 403) throw e
+                    failed++
+                    session.totalFailed++
+                    repository.upsertEmailMessage(
+                        EmailMessageRecord(
+                            gmailAccountId = account.id,
+                            gmailMessageId = stub.id,
+                            gmailThreadId = stub.threadId,
+                            receivedAtIso = window.startIso,
+                            receivedEpochMs = window.startEpochMs,
+                            labels = emptyList(),
+                            processingStatus = "failed",
+                            errorCode = "HTTP_${e.code()}"
                         )
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to process Gmail message ${stub.id} for ${account.emailAddress}", e)
+                    if (GmailErrorParser.isAppCheckFailure(e) && appCheckErrorMsg == null) {
+                        appCheckErrorMsg = e.localizedMessage
                     }
-                    repository.updateScanJobProgress(
-                        jobId = jobId,
-                        status = ScanJobStatus.RUNNING,
-                        totalDiscovered = discovered,
-                        totalProcessed = processed,
-                        totalFailed = failed,
-                        actionableCount = actionable
+                    failed++
+                    session.totalFailed++
+                    repository.upsertEmailMessage(
+                        EmailMessageRecord(
+                            gmailAccountId = account.id,
+                            gmailMessageId = stub.id,
+                            gmailThreadId = stub.threadId,
+                            receivedAtIso = window.startIso,
+                            receivedEpochMs = window.startEpochMs,
+                            labels = emptyList(),
+                            processingStatus = "failed",
+                            errorCode = if (GmailErrorParser.isAppCheckFailure(e)) "APP_CHECK_403" else (e.javaClass.simpleName ?: "PROCESS_ERR").take(64)
+                        )
                     )
                 }
 
-                val finalStatus = when {
-                    failed == 0L -> ScanJobStatus.COMPLETED
-                    processed > 0L -> ScanJobStatus.PARTIALLY_COMPLETED
-                    else -> ScanJobStatus.FAILED
-                }
-                repository.updateScanJobProgress(
-                    jobId = jobId,
-                    status = finalStatus,
-                    totalDiscovered = discovered,
-                    totalProcessed = processed,
-                    totalFailed = failed,
-                    actionableCount = actionable,
-                    completed = true
-                )
-                repository.updateGmailConnectionStatus(
-                    accountId = "primary",
-                    status = GmailConnectionStatus.CONNECTED,
-                    markSyncedNow = true
-                )
                 _scanControl.update {
                     it.copy(
-                        isScanning = false,
-                        statusText = "Scan finished: $actionable actions updated from $processed emails."
+                        processedCount = session.totalProcessed,
+                        failedCount = session.totalFailed,
+                        actionableCount = session.totalActionable
                     )
                 }
-            } catch (e: CancellationException) {
                 repository.updateScanJobProgress(
                     jobId = jobId,
-                    status = ScanJobStatus.CANCELLED,
+                    status = ScanJobStatus.RUNNING,
                     totalDiscovered = discovered,
                     totalProcessed = processed,
                     totalFailed = failed,
-                    actionableCount = actionable,
-                    completed = true
+                    actionableCount = actionable
                 )
-                throw e
-            } catch (e: HttpException) {
-                val isAuthErr = e.code() == 401 || e.code() == 403
-                if (isAuthErr) {
-                    repository.updateGmailConnectionStatus("primary", GmailConnectionStatus.EXPIRED)
-                }
-                val errMsg = if (isAuthErr) {
-                    "Gmail authorization expired or missing permission. Please reconnect Gmail."
-                } else {
-                    "Gmail API returned HTTP ${e.code()}."
-                }
-                repository.updateScanJobProgress(
-                    jobId = jobId,
-                    status = ScanJobStatus.FAILED,
-                    totalDiscovered = discovered,
-                    totalProcessed = processed,
-                    totalFailed = failed,
-                    actionableCount = actionable,
-                    errorSummary = errMsg,
-                    completed = true
-                )
-                _scanControl.update {
-                    it.copy(isScanning = false, errorMessage = errMsg, statusText = errMsg)
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Scan job failed", e)
-                val errMsg = e.localizedMessage ?: "Scan failed."
-                repository.updateScanJobProgress(
-                    jobId = jobId,
-                    status = ScanJobStatus.FAILED,
-                    totalDiscovered = discovered,
-                    totalProcessed = processed,
-                    totalFailed = failed,
-                    actionableCount = actionable,
-                    errorSummary = errMsg.take(500),
-                    completed = true
-                )
-                _scanControl.update {
-                    it.copy(isScanning = false, errorMessage = errMsg, statusText = errMsg)
-                }
             }
+
+            val finalStatus = when {
+                failed == 0L -> ScanJobStatus.COMPLETED
+                processed > 0L -> ScanJobStatus.PARTIALLY_COMPLETED
+                else -> ScanJobStatus.FAILED
+            }
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = finalStatus,
+                totalDiscovered = discovered,
+                totalProcessed = processed,
+                totalFailed = failed,
+                actionableCount = actionable,
+                errorSummary = appCheckErrorMsg,
+                completed = true
+            )
+            repository.updateGmailConnectionStatus(
+                accountId = account.id,
+                status = GmailConnectionStatus.CONNECTED,
+                markSyncedNow = true
+            )
+            if (appCheckErrorMsg != null && session.firstError == null) {
+                session.firstError = appCheckErrorMsg
+            }
+            session.accountSummaries.add("${account.emailAddress} (OAuth): $actionable actions from $processed/${discovered} emails" +
+                if (failed > 0) " ($failed failed)" else "")
+        } catch (e: CancellationException) {
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = ScanJobStatus.CANCELLED,
+                totalDiscovered = discovered,
+                totalProcessed = processed,
+                totalFailed = failed,
+                actionableCount = actionable,
+                completed = true
+            )
+            throw e
+        } catch (e: HttpException) {
+            val parsed = GmailErrorParser.parseHttpException(e, account.emailAddress)
+            val nextStatus = when (e.code()) {
+                401 -> GmailConnectionStatus.EXPIRED
+                403 -> GmailConnectionStatus.ERROR
+                else -> account.statusEnum()
+            }
+            repository.updateGmailConnectionStatus(account.id, nextStatus)
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = ScanJobStatus.FAILED,
+                totalDiscovered = discovered,
+                totalProcessed = processed,
+                totalFailed = failed,
+                actionableCount = actionable,
+                errorSummary = parsed.userFriendlyMessage,
+                completed = true
+            )
+            session.accountSummaries.add("${account.emailAddress} (OAuth): ${parsed.userFriendlyMessage}")
+            if (session.firstError == null) session.firstError = parsed.userFriendlyMessage
+        } catch (e: Exception) {
+            Log.e(TAG, "Gmail scan failed for ${account.emailAddress}", e)
+            val errMsg = e.localizedMessage ?: "Scan failed for ${account.emailAddress}."
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = ScanJobStatus.FAILED,
+                totalDiscovered = discovered,
+                totalProcessed = processed,
+                totalFailed = failed,
+                actionableCount = actionable,
+                errorSummary = errMsg.take(500),
+                completed = true
+            )
+            session.accountSummaries.add("${account.emailAddress} (OAuth): $errMsg")
+            if (session.firstError == null) session.firstError = errMsg
+        }
+    }
+
+    private suspend fun scanImapAccount(
+        session: MultiScanSession,
+        accountIdx: Int,
+        account: GmailAccount,
+        config: ImapAccountConfig
+    ) {
+        val profile = (userProfileState.value as? UiState.Success)?.data
+        val tzId = profile?.timezone?.takeIf { it.isNotBlank() } ?: TimeZone.getDefault().id
+        val quietStart = profile?.quietHoursStart ?: 22
+        val quietEnd = profile?.quietHoursEnd ?: 7
+        val window = GmailApiClient.buildPeriodWindow(session.startDateIso, session.endDateIso, tzId)
+
+        val jobId = repository.createScanJob(
+            gmailAccountId = account.id,
+            scanType = session.scanType,
+            periodStartIso = window.startIso,
+            periodEndIso = window.endIso,
+            timezone = tzId
+        ).getOrNull() ?: "scan_local"
+
+        var discovered = 0L
+        var processed = 0L
+        var failed = 0L
+        var actionable = 0L
+        var appCheckErrorMsg: String? = null
+
+        try {
+            _scanControl.update {
+                it.copy(
+                    statusText = "[${accountIdx + 1}/${session.accounts.size}] ${account.emailAddress} (IMAP): fetching inbox..."
+                )
+            }
+            val messages = ImapEmailClient.fetchMessagesInWindow(config, window, maxMessages = 50).getOrThrow()
+            discovered = messages.size.toLong()
+            session.totalDiscovered += messages.size
+
+            _scanControl.update {
+                it.copy(
+                    discoveredCount = session.totalDiscovered,
+                    statusText = "[${accountIdx + 1}/${session.accounts.size}] ${account.emailAddress}: found ${messages.size} emails..."
+                )
+            }
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = ScanJobStatus.RUNNING,
+                totalDiscovered = discovered,
+                totalProcessed = 0L,
+                totalFailed = 0L,
+                actionableCount = 0L
+            )
+
+            val workingActions = ((actionItemsState.value as? UiState.Success)?.data
+                ?: repository.observeActionItems().firstOrNull().orEmpty()).toMutableList()
+            val workingSources = ((actionSourcesState.value as? UiState.Success)?.data
+                ?: repository.observeAllActionSources().firstOrNull().orEmpty()).toMutableList()
+            val existingReminders = ((remindersState.value as? UiState.Success)?.data
+                ?: repository.observeReminders().firstOrNull().orEmpty()).toMutableList()
+
+            for ((msgIdx, normalized) in messages.withIndex()) {
+                val docId = YowiFirestoreRepository.sanitizeId("${account.id}_${normalized.gmailMessageId}")
+                val existingMsg = repository.getEmailMessage(docId)
+                if (existingMsg != null && existingMsg.processingStatus == "processed" && session.scanType != "manual_rescan") {
+                    processed++
+                    session.totalProcessed++
+                    _scanControl.update {
+                        it.copy(
+                            processedCount = session.totalProcessed,
+                            statusText = "[${accountIdx + 1}/${session.accounts.size}] ${account.emailAddress}: skipped processed (${msgIdx + 1}/${messages.size})"
+                        )
+                    }
+                    continue
+                }
+
+                _scanControl.update {
+                    it.copy(
+                        statusText = "[${accountIdx + 1}/${session.accounts.size}] ${account.emailAddress}: analyzing ${msgIdx + 1}/${messages.size}..."
+                    )
+                }
+
+                try {
+                    repository.upsertEmailMessage(
+                        EmailMessageRecord(
+                            gmailAccountId = account.id,
+                            gmailMessageId = normalized.gmailMessageId,
+                            gmailThreadId = normalized.gmailThreadId,
+                            senderName = normalized.senderName,
+                            senderEmail = normalized.senderEmail,
+                            subject = normalized.subject,
+                            receivedAtIso = normalized.receivedAtIso,
+                            receivedEpochMs = normalized.receivedEpochMs,
+                            labels = normalized.labels,
+                            snippet = normalized.snippet,
+                            processingStatus = "processing"
+                        )
+                    )
+
+                    val aiOutcome = aiService.analyzeEmail(normalized, tzId).getOrThrow()
+                    val becameActionable = processNormalizedEmail(
+                        accountId = account.id,
+                        accountEmail = account.emailAddress,
+                        normalized = normalized,
+                        aiOutcome = aiOutcome,
+                        docId = docId,
+                        tzId = tzId,
+                        quietStart = quietStart,
+                        quietEnd = quietEnd,
+                        notificationsEnabled = profile?.notificationsEnabled != false,
+                        workingActions = workingActions,
+                        workingSources = workingSources,
+                        existingReminders = existingReminders
+                    )
+                    if (becameActionable) {
+                        actionable++
+                        session.totalActionable++
+                    }
+                    processed++
+                    session.totalProcessed++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to process IMAP message ${normalized.gmailMessageId}", e)
+                    if (GmailErrorParser.isAppCheckFailure(e) && appCheckErrorMsg == null) {
+                        appCheckErrorMsg = e.localizedMessage
+                    }
+                    failed++
+                    session.totalFailed++
+                    repository.upsertEmailMessage(
+                        EmailMessageRecord(
+                            gmailAccountId = account.id,
+                            gmailMessageId = normalized.gmailMessageId,
+                            gmailThreadId = normalized.gmailThreadId,
+                            senderName = normalized.senderName,
+                            senderEmail = normalized.senderEmail,
+                            subject = normalized.subject,
+                            receivedAtIso = normalized.receivedAtIso,
+                            receivedEpochMs = normalized.receivedEpochMs,
+                            labels = normalized.labels,
+                            snippet = normalized.snippet,
+                            processingStatus = "failed",
+                            errorCode = if (GmailErrorParser.isAppCheckFailure(e)) "APP_CHECK_403" else (e.javaClass.simpleName ?: "PROCESS_ERR").take(64)
+                        )
+                    )
+                }
+
+                _scanControl.update {
+                    it.copy(
+                        processedCount = session.totalProcessed,
+                        failedCount = session.totalFailed,
+                        actionableCount = session.totalActionable
+                    )
+                }
+                repository.updateScanJobProgress(
+                    jobId = jobId,
+                    status = ScanJobStatus.RUNNING,
+                    totalDiscovered = discovered,
+                    totalProcessed = processed,
+                    totalFailed = failed,
+                    actionableCount = actionable
+                )
+            }
+
+            val finalStatus = when {
+                failed == 0L -> ScanJobStatus.COMPLETED
+                processed > 0L -> ScanJobStatus.PARTIALLY_COMPLETED
+                else -> ScanJobStatus.FAILED
+            }
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = finalStatus,
+                totalDiscovered = discovered,
+                totalProcessed = processed,
+                totalFailed = failed,
+                actionableCount = actionable,
+                errorSummary = appCheckErrorMsg,
+                completed = true
+            )
+            repository.updateGmailConnectionStatus(
+                accountId = account.id,
+                status = GmailConnectionStatus.CONNECTED,
+                markSyncedNow = true
+            )
+            if (appCheckErrorMsg != null && session.firstError == null) {
+                session.firstError = appCheckErrorMsg
+            }
+            session.accountSummaries.add("${account.emailAddress} (IMAP): $actionable actions from $processed/$discovered emails" +
+                if (failed > 0) " ($failed failed)" else "")
+        } catch (e: CancellationException) {
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = ScanJobStatus.CANCELLED,
+                totalDiscovered = discovered,
+                totalProcessed = processed,
+                totalFailed = failed,
+                actionableCount = actionable,
+                completed = true
+            )
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "IMAP scan failed for ${account.emailAddress}", e)
+            val errMsg = e.localizedMessage ?: "IMAP scan failed for ${account.emailAddress}."
+            val isAuthFail = errMsg.contains("rejected", ignoreCase = true) || errMsg.contains("App Password", ignoreCase = true)
+            if (isAuthFail) {
+                repository.updateGmailConnectionStatus(account.id, GmailConnectionStatus.AUTHORIZATION_REQUIRED)
+            } else {
+                repository.updateGmailConnectionStatus(account.id, GmailConnectionStatus.ERROR)
+            }
+            repository.updateScanJobProgress(
+                jobId = jobId,
+                status = ScanJobStatus.FAILED,
+                totalDiscovered = discovered,
+                totalProcessed = processed,
+                totalFailed = failed,
+                actionableCount = actionable,
+                errorSummary = errMsg.take(500),
+                completed = true
+            )
+            session.accountSummaries.add("${account.emailAddress} (IMAP): $errMsg")
+            if (session.firstError == null) session.firstError = errMsg
         }
     }
 
     private suspend fun processNormalizedEmail(
+        accountId: String,
+        accountEmail: String,
         normalized: NormalizedEmail,
         aiOutcome: AiAnalysisOutcome,
         docId: String,
@@ -620,7 +1312,7 @@ class YowiViewModel(
         if (candidate.relevance == AiRelevance.IRRELEVANT || candidate.disposition == AiDisposition.IGNORE) {
             repository.upsertEmailMessage(
                 EmailMessageRecord(
-                    gmailAccountId = "primary",
+                    gmailAccountId = accountId,
                     gmailMessageId = normalized.gmailMessageId,
                     gmailThreadId = normalized.gmailThreadId,
                     senderName = normalized.senderName,
@@ -790,7 +1482,7 @@ class YowiViewModel(
                         actionItemId = newId,
                         actorType = "ai",
                         eventType = "action_created",
-                        summary = "Created '${newItem.title}' from Gmail message",
+                        summary = "Created '${newItem.title}' from $accountEmail",
                         sourceEmailId = docId,
                         policyVersion = AI_SCHEMA_VERSION,
                         modelVersion = aiOutcome.modelNameUsed
@@ -826,7 +1518,7 @@ class YowiViewModel(
 
         repository.upsertEmailMessage(
             EmailMessageRecord(
-                gmailAccountId = "primary",
+                gmailAccountId = accountId,
                 gmailMessageId = normalized.gmailMessageId,
                 gmailThreadId = normalized.gmailThreadId,
                 senderName = normalized.senderName,
@@ -1109,7 +1801,8 @@ class YowiViewModel(
                     sources = sources,
                     reminders = reminders,
                     history = history,
-                    recentMessages = recent
+                    recentMessages = recent,
+                    accountEmailsByActionId = accountEmailsByActionId.value
                 )
                 replyResult.onSuccess { model ->
                     repository.appendChatMessage(
@@ -1218,6 +1911,7 @@ class YowiViewModel(
         viewModelScope.launch {
             val allReminders = (remindersState.value as? UiState.Success)?.data.orEmpty()
             allReminders.forEach { ReminderScheduler.cancelReminder(appContext, it.id) }
+            imapStore.clearAll()
             repository.deleteAllUserData()
                 .onSuccess {
                     _statusBanner.value = "All Yowi account data deleted."

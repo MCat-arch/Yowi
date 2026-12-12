@@ -99,6 +99,7 @@ fun HomeDashboardScreen(
     actionItemsState: UiState<List<ActionItem>>,
     actionSourcesState: UiState<List<ActionSource>>,
     scanControl: ScanControlState,
+    accountEmailsByActionId: Map<String, List<String>> = emptyMap(),
     onOpenGmailConnect: () -> Unit,
     onOpenScanScreen: () -> Unit,
     onOpenHistoryScreen: () -> Unit,
@@ -119,8 +120,11 @@ fun HomeDashboardScreen(
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
 
-    val gmailAccount = (gmailAccountsState as? UiState.Success)?.data?.firstOrNull()
-    val gmailConnected = gmailAccount?.statusEnum() == GmailConnectionStatus.CONNECTED
+    val allAccounts = (gmailAccountsState as? UiState.Success)?.data.orEmpty()
+    val connectedAccounts = remember(allAccounts) {
+        allAccounts.filter { it.statusEnum() == GmailConnectionStatus.CONNECTED }
+    }
+    val gmailConnected = connectedAccounts.isNotEmpty()
 
     val allItems = (actionItemsState as? UiState.Success)?.data.orEmpty()
     val allSources = (actionSourcesState as? UiState.Success)?.data.orEmpty()
@@ -222,7 +226,11 @@ fun HomeDashboardScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (gmailConnected) "Scan" else "Connect Gmail",
+                                        text = when {
+                                            connectedAccounts.size > 1 -> "Scan (${connectedAccounts.size})"
+                                            gmailConnected -> "Scan"
+                                            else -> "Connect Email"
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         color = YowiCharcoalInk
                                     )
@@ -350,12 +358,12 @@ fun HomeDashboardScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Connect Gmail to import obligations",
+                                    text = "Connect email inboxes to import obligations",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = YowiCharcoalInk
                                 )
                                 Text(
-                                    text = "Read-only scan finds bills, deadlines, and bookings.",
+                                    text = "Scan multiple Gmail OAuth or IMAP accounts into one unified list.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = YowiMutedSlate
                                 )
@@ -565,7 +573,8 @@ fun HomeDashboardScreen(
                                     item = item,
                                     sourceCount = sourceCounts[item.id] ?: 0,
                                     onCardClick = { onOpenActionDetail(item.id) },
-                                    onToggleComplete = { onToggleComplete(item) }
+                                    onToggleComplete = { onToggleComplete(item) },
+                                    sourceEmails = accountEmailsByActionId[item.id].orEmpty()
                                 )
                             }
                         }

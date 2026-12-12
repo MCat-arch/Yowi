@@ -117,6 +117,7 @@ enum class ActionFilterTab(val label: String) {
 fun ActionListScreen(
     actionItemsState: UiState<List<ActionItem>>,
     actionSourcesState: UiState<List<ActionSource>>,
+    accountEmailsByActionId: Map<String, List<String>> = emptyMap(),
     onOpenActionDetail: (String) -> Unit,
     onToggleComplete: (ActionItem) -> Unit
 ) {
@@ -327,7 +328,8 @@ fun ActionListScreen(
                             item = item,
                             sourceCount = sourceCounts[item.id] ?: 0,
                             onCardClick = { onOpenActionDetail(item.id) },
-                            onToggleComplete = { onToggleComplete(item) }
+                            onToggleComplete = { onToggleComplete(item) },
+                            sourceEmails = accountEmailsByActionId[item.id].orEmpty()
                         )
                     }
                 }
@@ -340,6 +342,7 @@ fun ActionListScreen(
 fun ActionDetailScreen(
     actionItem: ActionItem?,
     sources: List<ActionSource>,
+    sourceEmails: List<String> = emptyList(),
     reminders: List<ReminderRecord>,
     evidenceFlow: Flow<List<EvidenceRecord>>,
     verificationFlow: Flow<List<VerificationRecord>>,
@@ -442,7 +445,11 @@ fun ActionDetailScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         val (bg, fg) = when (actionItem.lifecycleEnum()) {
                             LifecycleStatus.COMPLETED -> YowiSuccessBg to YowiSuccessMint
                             LifecycleStatus.CANCELLED -> YowiSoftGrayWell to YowiMutedSlate
@@ -451,6 +458,9 @@ fun ActionDetailScreen(
                         StatusChip(actionItem.lifecycleEnum().label, bg, fg)
                         StatusChip(actionItem.progressEnum().label, YowiSoftGrayWell, YowiCharcoalInk)
                         StatusChip(actionItem.priorityEnum().label, YowiWarningBg, YowiAmberAccent)
+                        sourceEmails.forEach { email ->
+                            StatusChip(email, YowiActiveNavPill, YowiDeepTeal)
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -563,8 +573,15 @@ fun ActionDetailScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Source Provenance (${sources.size})", style = MaterialTheme.typography.titleMedium, color = YowiCharcoalInk)
+                    if (sourceEmails.isNotEmpty()) {
+                        Text(
+                            text = "Connected mailbox: ${sourceEmails.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = YowiDeepTeal
+                        )
+                    }
                     if (sources.isEmpty()) {
-                        Text("Created manually (no linked Gmail message).", style = MaterialTheme.typography.bodySmall, color = YowiMutedSlate)
+                        Text("Created manually (no linked email message).", style = MaterialTheme.typography.bodySmall, color = YowiMutedSlate)
                     } else {
                         sources.forEach { src ->
                             Surface(

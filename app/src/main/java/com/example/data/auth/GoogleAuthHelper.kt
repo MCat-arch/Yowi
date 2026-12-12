@@ -1,5 +1,6 @@
 package com.example.data.auth
 
+import android.accounts.Account
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
@@ -19,6 +20,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -232,7 +234,10 @@ sealed interface GmailAuthOutcome {
 }
 
 object GmailAuthHelper {
-    suspend fun requestOrRefreshAuthorization(context: Context): GmailAuthOutcome {
+    suspend fun requestOrRefreshAuthorization(
+        context: Context,
+        targetEmail: String? = null
+    ): GmailAuthOutcome {
         return try {
             val activity = context.findActivity()
             val client = if (activity != null) {
@@ -240,10 +245,13 @@ object GmailAuthHelper {
             } else {
                 Identity.getAuthorizationClient(context.applicationContext)
             }
-            val request = AuthorizationRequest.builder()
+            val builder = AuthorizationRequest.builder()
                 .setRequestedScopes(listOf(Scope(GMAIL_READONLY_SCOPE)))
-                .build()
-            val result = client.authorize(request).await()
+            val cleanEmail = targetEmail?.trim()?.takeIf { it.contains("@") }
+            if (cleanEmail != null) {
+                builder.setAccount(Account(cleanEmail, "com.google"))
+            }
+            val result = client.authorize(builder.build()).await()
             if (result.hasResolution()) {
                 val pendingIntent = result.pendingIntent
                 if (pendingIntent != null) {
@@ -266,9 +274,17 @@ object GmailAuthHelper {
             throw e
         } catch (e: ApiException) {
             Log.e(TAG_GMAIL_AUTH, "Gmail Play Services ApiException status=${e.statusCode}", e)
-            GmailAuthOutcome.Error(
-                "Gmail authorization failed (Play Services code ${e.statusCode}): ${e.localizedMessage ?: "Verify APK SHA-1 & OAuth client."}"
-            )
+            val hint = when (e.statusCode) {
+                CommonStatusCodes.CANCELED ->
+                    "Gmail consent was cancelled or blocked for this account. Unverified Gmail OAuth apps only allow the developer/Test Users — use 'Add IMAP Email' with a Google App Password to connect any email."
+                CommonStatusCodes.DEVELOPER_ERROR ->
+                    "Google Play Services returned DEVELOPER_ERROR (check APK SHA-1 & OAuth client)."
+                CommonStatusCodes.NETWORK_ERROR ->
+                    "Network error while contacting Google Play Services."
+                else ->
+                    "Google blocked Gmail OAuth (code ${e.statusCode}). For non-developer emails, add the email as an OAuth Test User or connect via 'Add IMAP Email' using a Google App Password."
+            }
+            GmailAuthOutcome.Error(hint)
         } catch (e: Exception) {
             Log.e(TAG_GMAIL_AUTH, "Gmail authorization check failed", e)
             GmailAuthOutcome.Error(

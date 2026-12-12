@@ -1,6 +1,8 @@
 package com.example.data.ai
 
 import android.util.Log
+import com.example.app.AppCheckDiagnostics
+import com.example.data.gmail.GmailErrorParser
 import com.example.data.gmail.NormalizedEmail
 import com.example.data.model.ActionHistoryRecord
 import com.example.data.model.ActionItem
@@ -231,7 +233,16 @@ class FirebaseAiService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Email AI analysis failed", e)
-            Result.failure(e)
+            if (GmailErrorParser.isAppCheckFailure(e)) {
+                Result.failure(
+                    IllegalStateException(
+                        "Firebase App Check rejected Gemini AI access (${AppCheckDiagnostics.statusSummary()}). " +
+                            "Use the Release APK (reCAPTCHA Enterprise) or allowlist this debug token in Firebase Console."
+                    )
+                )
+            } else {
+                Result.failure(e)
+            }
         }
     }
 
@@ -241,7 +252,8 @@ class FirebaseAiService {
         sources: List<ActionSource>,
         reminders: List<ReminderRecord>,
         history: List<ActionHistoryRecord>,
-        recentMessages: List<ChatMessageRecord>
+        recentMessages: List<ChatMessageRecord>,
+        accountEmailsByActionId: Map<String, List<String>> = emptyMap()
     ): Result<AssistantReplyModel> {
         val sourcesByAction = sources.groupBy { it.actionItemId }
         val remindersByAction = reminders.groupBy { it.actionItemId }
@@ -251,6 +263,7 @@ class FirebaseAiService {
             actionItems.take(40).forEach { item ->
                 val srcs = sourcesByAction[item.id].orEmpty()
                 val rems = remindersByAction[item.id].orEmpty()
+                val mailboxes = accountEmailsByActionId[item.id].orEmpty()
                 appendLine(
                     "- id=${item.id} | title=\"${item.title}\" | cat=${item.category} | " +
                         "lifecycle=${item.lifecycleStatus} | progress=${item.progressStatus} | priority=${item.priority} | " +
@@ -258,6 +271,7 @@ class FirebaseAiService {
                         "event=${item.eventDate ?: "none"} ${item.eventTime ?: ""} | " +
                         "amount=${item.formattedAmount() ?: "none"} | org=${item.organization ?: "none"} | " +
                         "ref=${item.referenceCode ?: "none"} | billingPeriod=${item.billingPeriod ?: "none"} | " +
+                        "mailboxes=${mailboxes.ifEmpty { listOf("manual") }.joinToString(",")} | " +
                         "sources=${srcs.size} (${srcs.firstOrNull()?.senderDisplay ?: "user"}) | " +
                         "activeReminder=${rems.firstOrNull()?.scheduledAtIso ?: "none"}"
                 )
@@ -307,7 +321,16 @@ class FirebaseAiService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Assistant request failed", e)
-            Result.failure(e)
+            if (GmailErrorParser.isAppCheckFailure(e)) {
+                Result.failure(
+                    IllegalStateException(
+                        "Firebase App Check verification failed (${AppCheckDiagnostics.statusSummary()}). " +
+                            "Use the Release APK (reCAPTCHA Enterprise) or allowlist this device's debug token in Firebase App Check."
+                    )
+                )
+            } else {
+                Result.failure(e)
+            }
         }
     }
 

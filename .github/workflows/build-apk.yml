@@ -121,27 +121,48 @@ jobs:
             fi
           fi
 
+          cp debug.keystore "$RUNNER_TEMP/release-upload.jks"
+          keytool -changealias -keystore "$RUNNER_TEMP/release-upload.jks" -alias androiddebugkey -destalias upload -storepass android -keypass android
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release-upload.jks" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
           chmod +x gradlew
 
-      - name: Run unit tests, lint, and build APK
+      - name: Run unit tests, lint, and build Release APK
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g -XX:+HeapDumpOnOutOfMemoryError"
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintVitalRelease :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Package Yowi-v1.0.0.apk
+      - name: Verify signature and package Yowi-v1.0.0.apk
         shell: bash
         run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$APK_PATH")"
+          printf '%s\n' "$VERIFY_OUT"
+          APK_SHA1_HEX="$(printf '%s\n' "$VERIFY_OUT" | awk -F': ' '/SHA-1 digest:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}')"
+          if [ "$APK_SHA1_HEX" != "$ACTUAL_SHA1_HEX" ]; then
+            echo "::error::Signed APK SHA-1 ($APK_SHA1_HEX) does not match expected keystore SHA-1 ($ACTUAL_SHA1_HEX)."
+            exit 1
+          fi
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Yowi-v1.0.0.apk
+          cp "$APK_PATH" dist/Yowi-v1.0.0.apk
           ls -lh dist/Yowi-v1.0.0.apk
           {
-            echo "### Yowi v1.0.0 APK Build Summary"
+            echo "### Yowi v1.0.0 Release APK Build Summary"
             echo "- Artifact: \`Yowi-v1.0.0.apk\`"
+            echo "- Build type: \`release\` (Firebase App Check: \`reCAPTCHA Enterprise\`)"
             echo "- Keystore source: \`$KEYSTORE_SOURCE\`"
-            echo "- Signing SHA-1: \`$ACTUAL_SHA1_COLON\` (\`$ACTUAL_SHA1_HEX\`)"
+            echo "- Verified APK Signing SHA-1: \`$ACTUAL_SHA1_COLON\` (\`$APK_SHA1_HEX\`)"
             echo "- Firebase \`google-services.json\` bundled: \`$FIREBASE_CONFIGURED\`"
             if [ -n "${EXPECTED_HASHES:-}" ]; then
               echo "- Firebase \`certificate_hash\`: \`$EXPECTED_HASHES\` (Verified Match)"

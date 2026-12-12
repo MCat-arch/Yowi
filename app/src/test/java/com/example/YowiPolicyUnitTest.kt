@@ -1,7 +1,11 @@
 package com.example
 
+import com.example.data.email.EmailAccountHelper
+import com.example.data.email.isImapAccount
+import com.example.data.email.providerBadgeLabel
 import com.example.data.gmail.GmailApiClient
 import com.example.data.gmail.GmailBody
+import com.example.data.gmail.GmailErrorParser
 import com.example.data.gmail.GmailHeader
 import com.example.data.gmail.GmailMessagePart
 import com.example.data.gmail.GmailMessageResponse
@@ -11,10 +15,13 @@ import com.example.data.model.ActionCategory
 import com.example.data.model.ActionItem
 import com.example.data.model.ActionPriority
 import com.example.data.model.ActionSource
+import com.example.data.model.EmailMessageRecord
+import com.example.data.model.GmailAccount
 import com.example.data.model.LifecycleStatus
 import com.example.data.model.ReminderRecord
 import com.example.data.model.ReminderStatus
 import com.example.data.model.VerificationOutcome
+import com.example.ui.viewmodel.buildAccountEmailsByActionMap
 import com.example.domain.policy.ActionMatcher
 import com.example.domain.policy.AiDisposition
 import com.example.domain.policy.AiEmailAnalysisCandidate
@@ -364,5 +371,111 @@ class YowiPolicyUnitTest {
         val snoozed = ReminderSchedulerPolicy.buildSnoozedReminder(activeRem, 30L, 22, 7, nowEpochMs = 1797328800000L)
         assertEquals(ReminderStatus.SNOOZED.wireValue, snoozed.status)
         assertEquals(1797328800000L + 30L * 60_000L, snoozed.scheduledEpochMs)
+    }
+
+    @Test
+    fun `gmail error parser decodes 403 reasons 401 expiry and app check errors`() {
+        val disabledJson = """
+            {
+              "error": {
+                "code": 403,
+                "message": "Gmail API has not been used in project 924468562336 before or it is disabled.",
+                "status": "PERMISSION_DENIED",
+                "errors": [
+                  {
+                    "reason": "accessNotConfigured",
+                    "message": "Gmail API disabled"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsedDisabled = GmailErrorParser.parseErrorPayload(403, disabledJson, accountEmail = "alice@gmail.com")
+        assertEquals(403, parsedDisabled.httpCode)
+        assertEquals("accessNotConfigured", parsedDisabled.reason)
+        assertEquals("PERMISSION_DENIED", parsedDisabled.status)
+        assertTrue(parsedDisabled.isOAuthPermissionOrVerificationBlock)
+        assertTrue(parsedDisabled.userFriendlyMessage.contains("IMAP App Password"))
+
+        val scopeJson = """
+            {
+              "error": {
+                "code": 403,
+                "message": "Request had insufficient authentication scopes.",
+                "status": "PERMISSION_DENIED",
+                "errors": [
+                  {
+                    "reason": "insufficientPermissions"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsedScope = GmailErrorParser.parseErrorPayload(403, scopeJson, accountEmail = "bob@gmail.com")
+        assertEquals("insufficientPermissions", parsedScope.reason)
+        assertTrue(parsedScope.userFriendlyMessage.contains("bob@gmail.com"))
+
+        val generic403 = GmailErrorParser.parseErrorPayload(403, null, accountEmail = "other@gmail.com")
+        assertTrue(generic403.userFriendlyMessage.contains("Unverified Gmail OAuth apps"))
+
+        val parsed401 = GmailErrorParser.parseErrorPayload(401, null, accountEmail = "bob@gmail.com")
+        assertTrue(parsed401.isOAuthPermissionOrVerificationBlock)
+        assertTrue(parsed401.userFriendlyMessage.contains("expired"))
+
+        assertTrue(GmailErrorParser.isAppCheckFailure(IllegalStateException("Firebase App Check token is invalid.")))
+        assertFalse(GmailErrorParser.isAppCheckFailure(IllegalStateException("Network timeout")))
+    }
+
+    @Test
+    fun `email account helper distinguishes oauth vs imap accounts and infers presets`() {
+        val gmailImapId = EmailAccountHelper.buildAccountId("User.Name+work@gmail.com", isImap = true)
+        val gmailOAuthId = EmailAccountHelper.buildAccountId("User.Name+work@gmail.com", isImap = false)
+        assertTrue(gmailImapId.startsWith("imap_"))
+        assertTrue(gmailOAuthId.startsWith("gmail_"))
+
+        val imapAccount = GmailAccount(
+            id = gmailImapId,
+            emailAddress = "user@outlook.com",
+            grantedScopes = EmailAccountHelper.buildImapScopeTags("outlook.office365.com", 993, false)
+        )
+        assertTrue(imapAccount.isImapAccount())
+        assertEquals("IMAP", imapAccount.providerBadgeLabel())
+
+        val oauthAccount = GmailAccount(
+            id = gmailOAuthId,
+            emailAddress = "user@gmail.com",
+            grantedScopes = listOf(EmailAccountHelper.PROVIDER_OAUTH_TAG)
+        )
+        assertFalse(oauthAccount.isImapAccount())
+        assertEquals("Gmail OAuth", oauthAccount.providerBadgeLabel())
+
+        assertEquals("imap.gmail.com", EmailAccountHelper.inferPresetForEmail("someone@gmail.com").host)
+        assertEquals("outlook.office365.com", EmailAccountHelper.inferPresetForEmail("someone@outlook.com").host)
+        assertEquals("imap.mail.yahoo.com", EmailAccountHelper.inferPresetForEmail("someone@yahoo.com").host)
+        assertEquals("", EmailAccountHelper.inferPresetForEmail("someone@company.io").host)
+    }
+
+    @Test
+    fun `multi account badge mapping resolves source mailbox emails per action item`() {
+        val workAcct = GmailAccount(id = "imap_work_company.com", emailAddress = "work@company.com")
+        val personalAcct = GmailAccount(id = "gmail_personal_gmail.com", emailAddress = "personal@gmail.com")
+
+        val email1 = EmailMessageRecord(id = "imap_work_company.com_m1", gmailAccountId = workAcct.id)
+        val email2 = EmailMessageRecord(id = "gmail_personal_gmail.com_m2", gmailAccountId = personalAcct.id)
+
+        val sources = listOf(
+            ActionSource(id = "s1", actionItemId = "act_1", emailMessageId = email1.id),
+            ActionSource(id = "s2", actionItemId = "act_1", emailMessageId = email2.id),
+            ActionSource(id = "s3", actionItemId = "act_2", emailMessageId = "imap_work_company.com_fallback")
+        )
+
+        val map = buildAccountEmailsByActionMap(
+            sources = sources,
+            emails = listOf(email1, email2),
+            accounts = listOf(workAcct, personalAcct)
+        )
+
+        assertEquals(listOf("work@company.com", "personal@gmail.com"), map["act_1"])
+        assertEquals(listOf("work@company.com"), map["act_2"])
     }
 }

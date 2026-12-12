@@ -59,6 +59,8 @@ interface YowiDataRepository {
         markSyncedNow: Boolean = false
     ): Result<Unit>
 
+    suspend fun deleteEmailAccount(accountId: String): Result<Unit>
+
     suspend fun createScanJob(
         gmailAccountId: String,
         scanType: String,
