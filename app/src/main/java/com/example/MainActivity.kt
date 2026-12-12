@@ -31,8 +31,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -176,20 +178,26 @@ fun YowiRootApp(initialNotification: NotificationLaunchPayload?) {
         return
     }
 
-    val currentUser by Firebase.auth.authStateFlow()
+    val authFlowUser by Firebase.auth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    var manualAuthRefreshTick by remember { mutableIntStateOf(0) }
+    val currentUser = remember(authFlowUser, manualAuthRefreshTick) {
+        authFlowUser ?: Firebase.auth.currentUser
+    }
 
     if (currentUser == null) {
         AuthOnboardingScreen(
-            onAuthSuccess = {}
+            onAuthSuccess = {
+                manualAuthRefreshTick++
+            }
         )
     } else {
-        val uid = currentUser!!.uid
+        val uid = currentUser.uid
         key(uid) {
             YowiAuthenticatedShell(
                 currentUserId = uid,
-                userEmail = currentUser?.email,
-                userDisplayName = currentUser?.displayName,
+                userEmail = currentUser.email,
+                userDisplayName = currentUser.displayName,
                 initialNotification = initialNotification
             )
         }

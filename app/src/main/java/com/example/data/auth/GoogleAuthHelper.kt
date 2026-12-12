@@ -12,16 +12,22 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -73,7 +79,8 @@ fun attemptAutoSignIn(
     credentialManager: CredentialManager,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    onAutoSignInError: (String) -> Unit = {}
 ) {
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
@@ -108,9 +115,17 @@ fun attemptAutoSignIn(
             }
         } catch (_: NoCredentialException) {
             onUnauthenticated()
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG_AUTH, "Auto sign-in cancelled or rejected: ${e.message}", e)
+            onUnauthenticated()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: FirebaseNetworkException) {
+            Log.w(TAG_AUTH, "Network error during auto sign-in", e)
+            onAutoSignInError("Network unavailable while checking your Google session. Check your internet connection and tap Continue with Google.")
+            onUnauthenticated()
+        } catch (e: Exception) {
+            Log.w(TAG_AUTH, "Auto sign-in did not complete: ${e.message}", e)
             onUnauthenticated()
         }
     }
@@ -122,7 +137,7 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String) -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
@@ -146,19 +161,40 @@ fun onGoogleSignInClicked(
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type returned by Google Sign-In.")
+                onAuthError("Unexpected credential type returned by Google Sign-In (${cred.type}).")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG_AUTH, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            Log.w(TAG_AUTH, "Google Sign-In flow cancelled or rejected: ${e.message}", e)
+            val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                ?: e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Play Services returned cancellation."
+            onAuthCancelled(
+                "Sign-in was cancelled or rejected by Google Play Services ($detail). " +
+                    "If you tapped Continue and nothing happened, this APK's signing SHA-1 likely does not match Firebase's registered SHA-1."
+            )
         } catch (e: NoCredentialException) {
             Log.w(TAG_AUTH, "No Google credential available on device: ${e.message}", e)
-            onAuthError("No Google account found on this device. Add a Google account in Settings and try again.")
+            onAuthError("No Google account found on this device. Add a Google account in device Settings and try again.")
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e(TAG_AUTH, "Credential provider configuration error", e)
+            onAuthError("Google Play Services Credential Manager is unavailable or misconfigured on this device (${e.localizedMessage ?: "missing provider"}).")
+        } catch (e: GetCredentialInterruptedException) {
+            Log.w(TAG_AUTH, "Google Sign-In interrupted", e)
+            onAuthError("Google Sign-In was interrupted. Please tap Continue with Google to retry.")
+        } catch (e: GetCredentialException) {
+            Log.e(TAG_AUTH, "Credential Manager error: ${e.type}", e)
+            onAuthError("Google Sign-In failed (${e.type}): ${e.localizedMessage ?: "Unknown credential error."}")
+        } catch (e: FirebaseNetworkException) {
+            Log.e(TAG_AUTH, "Firebase Auth network error", e)
+            onAuthError("Cannot reach Firebase Authentication. Check your internet connection and try again.")
+        } catch (e: FirebaseAuthException) {
+            Log.e(TAG_AUTH, "Firebase Auth error code=${e.errorCode}", e)
+            onAuthError("Firebase Authentication error (${e.errorCode}): ${e.localizedMessage ?: "Sign-in rejected."}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG_AUTH, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Google Sign-In failed.")
+            onAuthError(e.localizedMessage ?: "Google Sign-In failed (${e.javaClass.simpleName}).")
         }
     }
 }
@@ -228,6 +264,11 @@ object GmailAuthHelper {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ApiException) {
+            Log.e(TAG_GMAIL_AUTH, "Gmail Play Services ApiException status=${e.statusCode}", e)
+            GmailAuthOutcome.Error(
+                "Gmail authorization failed (Play Services code ${e.statusCode}): ${e.localizedMessage ?: "Verify APK SHA-1 & OAuth client."}"
+            )
         } catch (e: Exception) {
             Log.e(TAG_GMAIL_AUTH, "Gmail authorization check failed", e)
             GmailAuthOutcome.Error(

@@ -47,24 +47,30 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare signing keystore, Firebase config & env file
+      - name: Cache Robolectric Android SDK artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-sdk36-v1
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
+      - name: Prepare & verify signing keystore, Firebase config & env file
         shell: bash
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -s debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="DEBUG_KEYSTORE_BASE64 secret"
+          elif [ -s debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="debug.keystore.base64 in repo"
           else
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::error::Neither DEBUG_KEYSTORE_BASE64 secret nor debug.keystore.base64 was found. Refusing to generate a random keystore because a mismatched SHA-1 breaks Google Sign-In and Gmail OAuth."
+            exit 1
           fi
 
           if [ ! -s app/google-services.json ]; then
@@ -73,7 +79,7 @@ jobs:
               python3 -m json.tool app/google-services.json > /dev/null
               echo "FIREBASE_CONFIGURED=true" >> "$GITHUB_ENV"
             elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
               python3 -m json.tool app/google-services.json > /dev/null
               echo "FIREBASE_CONFIGURED=true" >> "$GITHUB_ENV"
             else
@@ -83,6 +89,36 @@ jobs:
           else
             python3 -m json.tool app/google-services.json > /dev/null
             echo "FIREBASE_CONFIGURED=true" >> "$GITHUB_ENV"
+          fi
+
+          ACTUAL_SHA1_COLON="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F': ' '/SHA1:/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')"
+          if [ -z "$ACTUAL_SHA1_COLON" ]; then
+            echo "::error::Failed to read SHA-1 from debug.keystore (wrong alias or corrupt keystore)."
+            exit 1
+          fi
+          ACTUAL_SHA1_HEX="$(printf '%s' "$ACTUAL_SHA1_COLON" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          echo "KEYSTORE_SOURCE=$KEYSTORE_SOURCE" >> "$GITHUB_ENV"
+          echo "ACTUAL_SHA1_COLON=$ACTUAL_SHA1_COLON" >> "$GITHUB_ENV"
+          echo "ACTUAL_SHA1_HEX=$ACTUAL_SHA1_HEX" >> "$GITHUB_ENV"
+
+          if [ -s app/google-services.json ]; then
+            EXPECTED_HASHES="$(python3 -c '
+          import json
+          with open("app/google-services.json") as f:
+              data = json.load(f)
+          hashes = []
+          for c in data.get("client", []):
+              for o in c.get("oauth_client", []):
+                  h = o.get("android_info", {}).get("certificate_hash")
+                  if h:
+                      hashes.append(h.lower())
+          print(" ".join(hashes))
+          ')"
+            echo "EXPECTED_HASHES=$EXPECTED_HASHES" >> "$GITHUB_ENV"
+            if [ -n "$EXPECTED_HASHES" ] && ! printf '%s\n' "$EXPECTED_HASHES" | grep -qw "$ACTUAL_SHA1_HEX"; then
+              echo "::error::APK signing SHA-1 ($ACTUAL_SHA1_HEX / $ACTUAL_SHA1_COLON) does NOT match certificate_hash in app/google-services.json ($EXPECTED_HASHES). Google Sign-In will reject this APK! Update DEBUG_KEYSTORE_BASE64 secret to match Firebase."
+              exit 1
+            fi
           fi
 
           if [ ! -f .env ] && [ -f .env.example ]; then
@@ -104,7 +140,12 @@ jobs:
           {
             echo "### Yowi v1.0.0 APK Build Summary"
             echo "- Artifact: \`Yowi-v1.0.0.apk\`"
+            echo "- Keystore source: \`$KEYSTORE_SOURCE\`"
+            echo "- Signing SHA-1: \`$ACTUAL_SHA1_COLON\` (\`$ACTUAL_SHA1_HEX\`)"
             echo "- Firebase \`google-services.json\` bundled: \`$FIREBASE_CONFIGURED\`"
+            if [ -n "${EXPECTED_HASHES:-}" ]; then
+              echo "- Firebase \`certificate_hash\`: \`$EXPECTED_HASHES\` (Verified Match)"
+            fi
             if [ "$FIREBASE_CONFIGURED" != "true" ]; then
               echo "- Note: Add repository secret \`GOOGLE_SERVICES_JSON\` with your \`app/google-services.json\` contents so Google Sign-In, Firestore, and Gemini AI Logic are enabled in CI-built APKs."
             fi

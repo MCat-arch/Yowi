@@ -89,7 +89,10 @@ fun AuthOnboardingScreen(
                 onAuthSuccess()
             },
             onUnauthenticated = {},
-            scope = scope
+            scope = scope,
+            onAutoSignInError = { msg ->
+                errorMessage = msg
+            }
         )
     }
 
@@ -175,8 +178,11 @@ fun AuthOnboardingScreen(
                         Spacer(modifier = Modifier.height(14.dp))
                         Surface(
                             color = YowiOverdueBg,
+                            border = BorderStroke(1.dp, YowiOverdueCoral.copy(alpha = 0.35f)),
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_error_banner")
                         ) {
                             Text(
                                 text = errorMessage.orEmpty(),
@@ -205,8 +211,9 @@ fun AuthOnboardingScreen(
                                     errorMessage = msg
                                 },
                                 scope = scope,
-                                onAuthCancelled = {
+                                onAuthCancelled = { reason ->
                                     isSigningIn = false
+                                    errorMessage = reason
                                 }
                             )
                         },

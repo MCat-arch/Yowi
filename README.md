@@ -104,7 +104,9 @@ Yowi solves this by enforcing three core guarantees:
 Once this repository is pushed to GitHub (via AI Studio **Push to GitHub**):
 
 1. Open your GitHub repository and go to the **Actions** tab → **Build Yowi APK** (runs automatically on every push or manually via **Run workflow**).
-2. *(Recommended for full Firebase Auth / Firestore / Gemini in CI APKs)* If `app/google-services.json` is omitted when pushing from AI Studio, add a repository secret named `GOOGLE_SERVICES_JSON` (in **Settings → Secrets and variables → Actions**) containing your `app/google-services.json` file, then re-run the workflow.
+2. *(Required for Google Sign-In & Gmail OAuth in CI APKs)* In **Settings → Secrets and variables → Actions**, ensure these two repository secrets are set:
+   - `GOOGLE_SERVICES_JSON`: full JSON contents of `app/google-services.json`.
+   - `DEBUG_KEYSTORE_BASE64`: base64 contents of `debug.keystore.base64` (so the CI APK is signed with the exact SHA-1 fingerprint registered in Firebase; the workflow verifies this SHA-1 match automatically).
 3. Download the **`Yowi-v1.0.0-apk`** artifact (`Yowi-v1.0.0.apk`, signed with the project's Firebase/Google OAuth keystore so Google Sign-In and Gmail OAuth work out of the box).
 4. *(Optional)* Pushing a version tag such as `git tag v1.0.0 && git push origin v1.0.0` also creates a **GitHub Release** with `Yowi-v1.0.0.apk` attached directly under **Releases**.
 5. Transfer or download `Yowi-v1.0.0.apk` onto your Android phone, tap the file, and allow installation from your browser/file manager.
