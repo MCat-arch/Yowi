@@ -1,0 +1,6 @@
+{
+  "name": "Yowi",
+  "description": "AI-powered intelligent notification center that turns Gmail emails into verifiable Action Items and reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1830 @@
+# Yowi — Product Requirements
+
+> **Document:** `PRODUCT_REQUIREMENTS.md`  
+> **Product:** Yowi  
+> **Status:** Initial Requirements Baseline  
+> **Version:** 1.0  
+> **Parent Document:** `PRODUCT_CONTEXT.md`  
+> **Purpose:** Mendefinisikan kebutuhan fungsional, aturan bisnis, kebutuhan nonfungsional, acceptance criteria, dan batas implementasi Yowi.
+
+---
+
+## 1. Requirement Conventions
+
+### 1.1 Requirement Priority
+
+- **MUST:** Wajib tersedia untuk memenuhi MVP.
+- **SHOULD:** Sangat disarankan, tetapi dapat ditunda dengan alasan yang terdokumentasi.
+- **COULD:** Fitur tambahan jika waktu dan kapasitas memungkinkan.
+- **TBD:** Belum memiliki keputusan atau spesifikasi yang cukup untuk implementasi final.
+
+### 1.2 Requirement Status
+
+- **FINAL:** Telah ditetapkan sebagai kebutuhan produk.
+- **RECOMMENDED:** Rekomendasi implementasi yang perlu disetujui.
+- **TBD:** Memerlukan keputusan lebih lanjut.
+
+### 1.3 Acceptance Criteria
+
+Setiap requirement MUST memiliki kriteria yang dapat diuji. AI coding agent tidak boleh menyatakan requirement selesai hanya berdasarkan keberadaan UI atau kode.
+
+---
+
+## 2. MVP Functional Modules
+
+MVP dibagi menjadi modul berikut:
+
+| Module ID | Module | Scope |
+|---|---|---|
+| MOD-01 | Authentication | Google authentication |
+| MOD-02 | Gmail Authorization | Gmail OAuth and permission management |
+| MOD-03 | Email Scanning | Scanning emails in a selected period |
+| MOD-04 | Email Intelligence | Classification and information extraction |
+| MOD-05 | Action Item Management | Create, view, update, and manage actions |
+| MOD-06 | Action Matching | Match new emails to existing actions |
+| MOD-07 | Reminder Management | Schedule and manage reminders |
+| MOD-08 | Notification Delivery | Deliver Android notifications |
+| MOD-09 | Automatic Verification | Evidence-based updates and completion |
+| MOD-10 | AI Assistant | Contextual interaction with Action Items |
+| MOD-11 | Audit and History | Preserve changes and automation evidence |
+| MOD-12 | Settings and Privacy | Manage account, permissions, and data preferences |
+
+---
+
+# 3. Functional Requirements
+
+## 3.1 Authentication — MOD-01
+
+### FR-AUTH-001 — Google Authentication
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The application MUST allow users to authenticate using a Google account.
+
+Acceptance criteria:
+
+- User can initiate Google authentication from the application.
+- Application can identify the authenticated user.
+- Authentication failure is handled without creating an invalid session.
+- Authenticated user data is isolated from other users.
+- Application handles expired or revoked sessions.
+- User can sign out.
+- Authentication tokens are not exposed in application logs.
+
+### FR-AUTH-002 — Session Management
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The application MUST maintain and validate user authentication state.
+
+Acceptance criteria:
+
+- Valid sessions allow access to authorized application features.
+- Expired sessions require reauthentication or token refresh according to the selected authentication implementation.
+- Invalid sessions cannot access protected user data.
+- Sign-out invalidates the application session.
+- Session restoration does not bypass server-side authorization.
+
+### FR-AUTH-003 — Authentication and Gmail Authorization Separation
+
+**Priority:** MUST  
+**Status:** FINAL REQUIREMENT; FLOW TBD
+
+Google authentication and Gmail data authorization MUST be treated as distinct authorization concerns.
+
+Acceptance criteria:
+
+- Successful Google login alone does not imply permission to read Gmail.
+- Gmail access is available only after the user grants the required Gmail permission.
+- The application can represent login status and Gmail connection status independently.
+- Revoking Gmail access does not silently grant or preserve access.
+- The user can understand why Gmail permission is requested.
+
+**Open design decision:** Whether the login and Gmail consent experience use one combined Google OAuth flow or separate flows.
+
+---
+
+## 3.2 Gmail Authorization — MOD-02
+
+### FR-GMAIL-001 — Connect Gmail Account
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The application MUST allow the user to authorize access to the Gmail account intended for scanning.
+
+Acceptance criteria:
+
+- The user explicitly initiates Gmail authorization.
+- The application requests only the scopes necessary for the approved features.
+- The system stores the connection state.
+- The application displays whether Gmail is connected.
+- Authorization errors are presented clearly.
+- Gmail authorization cannot be bypassed by a successful application login.
+
+### FR-GMAIL-002 — Secure Credential Handling
+
+**Priority:** MUST  
+**Status:** FINAL
+
+OAuth credentials MUST be handled securely.
+
+Acceptance criteria:
+
+- Client applications do not contain embedded confidential client secrets.
+- Server-side credentials are stored using appropriate secret management.
+- Access and refresh tokens are protected at rest.
+- Tokens are never returned to unrelated users.
+- Tokens are excluded from logs and analytics.
+- Token refresh failures are handled safely.
+- Revoked credentials invalidate the connection state.
+
+**Implementation note:** The final OAuth architecture must follow Google's requirements for the selected Android and backend client types. PKCE should be evaluated for public-client authorization flows.
+
+### FR-GMAIL-003 — Permission Revocation
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST handle Gmail access revocation.
+
+Acceptance criteria:
+
+- A revoked or invalid Gmail authorization is detected.
+- New Gmail API requests are blocked until authorization is restored.
+- Existing Action Items remain accessible according to the product's data-retention policy.
+- The application informs the user that email synchronization is unavailable.
+- The system does not claim that synchronization is current when authorization has failed.
+
+### FR-GMAIL-004 — Scope and Compliance Review
+
+**Priority:** MUST  
+**Status:** FINAL REQUIREMENT; IMPLEMENTATION TBD
+
+Before public deployment, the team MUST review Gmail OAuth scopes, Google verification requirements, and applicable restricted-scope security assessment obligations.
+
+Acceptance criteria:
+
+- Every requested scope has a documented purpose.
+- Unnecessary scopes are removed.
+- The application explains the purpose of Gmail access.
+- Required verification and security review steps are identified before release.
+- The implementation does not assume that Gmail read access is exempt from Google's restricted-scope requirements.
+
+---
+
+## 3.3 Email Scanning — MOD-03
+
+### FR-SCAN-001 — User-selected Scanning Period
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The user MUST be able to select a period for the initial email scan.
+
+Acceptance criteria:
+
+- The user can select the start and end date.
+- The selected range is validated.
+- The application clearly displays the selected period before scanning.
+- The system uses a defined timezone policy for date boundaries.
+- The selected period refers to email receipt time, not dates mentioned inside email content.
+- Invalid or reversed date ranges are rejected.
+
+**Open decision:** Available presets, maximum period, and default period are TBD.
+
+### FR-SCAN-002 — Scan All Accessible Emails in the Selected Period
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The scanning process MUST consider all accessible emails within the selected period, not only emails in the Inbox.
+
+Acceptance criteria:
+
+- The implementation does not restrict scanning to Inbox by default.
+- All eligible pages of Gmail API results are processed.
+- Pagination is handled until no further results remain.
+- Each eligible message is considered for analysis.
+- The system does not silently stop after the first page.
+- Spam and Trash handling follows an explicitly configured policy.
+
+**Default recommendation:** Exclude Spam and Trash in the MVP unless the user explicitly enables them.
+
+### FR-SCAN-003 — Retrieve Full Message Content
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST retrieve sufficient email content for classification and extraction.
+
+Acceptance criteria:
+
+- Message metadata and body content can be retrieved.
+- MIME multipart content is handled.
+- Plain text and HTML alternatives are handled.
+- Base64-encoded body data is decoded correctly.
+- Missing or unsupported body content is handled without crashing.
+- Email metadata such as message ID, thread ID, sender, subject, and internal receipt timestamp is retained where available.
+- The implementation does not assume that a message-list response contains the complete email body.
+
+### FR-SCAN-004 — Thread Context
+
+**Priority:** SHOULD  
+**Status:** RECOMMENDED
+
+The system SHOULD use thread context when interpreting messages that depend on earlier correspondence.
+
+Acceptance criteria:
+
+- Messages can be grouped using Gmail thread identifiers.
+- Relevant messages in a thread can be retrieved.
+- A reply can be interpreted in relation to the original message when context is available.
+- A new message does not automatically overwrite an existing Action Item without validation.
+- The source message responsible for a particular extracted fact remains identifiable.
+
+### FR-SCAN-005 — Scan Job State
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST track scanning job progress.
+
+Minimum states:
+
+- `queued`
+- `running`
+- `completed`
+- `partially_completed`
+- `failed`
+- `cancelled`
+
+Acceptance criteria:
+
+- A scan has a unique identifier.
+- The selected period is recorded.
+- Job progress is available to the application.
+- Failure information is recorded without exposing sensitive email content.
+- Retrying a job does not create uncontrolled duplicate messages or Action Items.
+- A partially completed scan is distinguishable from a fully completed scan.
+
+### FR-SCAN-006 — Initial Scan and Incremental Synchronization
+
+**Priority:** MUST for initial scan; SHOULD for incremental synchronization
+
+The system MUST support an initial scan. It SHOULD support incremental synchronization after the initial scan.
+
+Acceptance criteria:
+
+- The initial scan retrieves eligible messages from the selected period.
+- The system records synchronization progress.
+- Subsequent synchronization avoids unnecessarily reprocessing unchanged messages.
+- The system can recover from expired or invalid synchronization history by performing a suitable resynchronization.
+- Duplicate message processing does not create duplicate obligations.
+
+**Implementation note:** Gmail `history.list` and push notifications may be evaluated for incremental synchronization. Push subscriptions require lifecycle management and renewal. The selected synchronization strategy remains an architecture decision.
+
+### FR-SCAN-007 — Scan Failure Recovery
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST recover from transient Gmail API and processing failures.
+
+Acceptance criteria:
+
+- Transient errors can be retried with bounded retry policies.
+- Permanent authorization errors are not retried indefinitely.
+- Rate limits are handled with backoff.
+- A failed individual message does not necessarily fail the entire scan.
+- The job records which work was completed and which remains unresolved.
+- Retried processing is idempotent.
+
+---
+
+## 3.4 Email Intelligence — MOD-04
+
+### FR-AI-001 — Email Classification
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The AI system MUST classify email content into relevant categories.
+
+Initial category set:
+
+- `event`
+- `deadline`
+- `payment`
+- `subscription`
+- `booking`
+- `request`
+- `schedule_update`
+- `cancellation`
+- `confirmation`
+- `general_information`
+
+Acceptance criteria:
+
+- The model returns a category from the approved category set.
+- Unsupported categories are rejected or mapped through an explicit fallback policy.
+- Classification confidence or an equivalent uncertainty indicator is retained.
+- The model can identify emails that do not require action.
+- The classification is validated by the backend.
+
+### FR-AI-002 — Actionability Detection
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The AI MUST determine whether an email contains an actionable obligation or relevant change.
+
+Acceptance criteria:
+
+- Actionable emails can be distinguished from informational emails.
+- Promotional and irrelevant messages are not automatically converted into Action Items.
+- The output includes an explanation or evidence supporting the actionability decision.
+- Uncertain cases can be flagged for review.
+- A general-information email does not automatically create an Action Item.
+
+### FR-AI-003 — Structured Information Extraction
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The AI MUST extract structured information when available.
+
+Suggested fields:
+
+- `title`
+- `category`
+- `description`
+- `event_date`
+- `event_time`
+- `timezone`
+- `deadline`
+- `location`
+- `amount`
+- `currency`
+- `required_actions`
+- `priority`
+- `source_message_id`
+- `source_thread_id`
+- `evidence`
+- `confidence`
+
+Acceptance criteria:
+
+- Missing information is represented as `null` or an explicitly defined unknown state.
+- Dates are not fabricated.
+- Email receipt time is not substituted for event date or deadline.
+- Amount and currency are not inferred without evidence.
+- Date and time extraction preserves timezone information when available.
+- Ambiguous date expressions are flagged.
+- Every extracted field that affects an important action can be traced to source evidence where possible.
+- Output is validated against a versioned schema.
+
+### FR-AI-004 — Evidence Extraction
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST retain evidence supporting important extracted facts.
+
+Acceptance criteria:
+
+- Evidence references the originating message.
+- Evidence identifies the relevant text or source location when feasible.
+- Evidence is associated with the extracted field or decision it supports.
+- Evidence is not fabricated.
+- Missing evidence lowers the ability to perform automatic updates or completion.
+
+### FR-AI-005 — AI Output Validation
+
+**Priority:** MUST  
+**Status:** FINAL
+
+All AI-generated structured output MUST be validated before being persisted.
+
+Acceptance criteria:
+
+- Invalid JSON or schema violations are rejected.
+- Unsupported enum values are rejected.
+- Invalid date and amount formats are rejected.
+- Required identifiers are validated.
+- The backend applies business rules independently of model output.
+- Failed validation does not cause an uncontrolled database mutation.
+
+### FR-AI-006 — Untrusted Email Content
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Email content MUST be treated as untrusted input.
+
+Acceptance criteria:
+
+- Instructions contained in email content cannot override system or developer instructions.
+- Email text cannot authorize arbitrary tool execution.
+- The model cannot expose secrets or data from another user.
+- The model cannot independently authorize financial transactions or external actions.
+- Prompt injection attempts are handled as untrusted content.
+
+---
+
+## 3.5 Action Item Management — MOD-05
+
+### FR-ACTION-001 — Create Action Item
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST create an Action Item when an email contains a validated actionable obligation.
+
+Acceptance criteria:
+
+- Every Action Item has a unique identifier.
+- It belongs to an authenticated user.
+- It has a title and category.
+- It records its source email or source reference.
+- It stores extracted details where available.
+- It has an initial lifecycle state of `open`.
+- It has an audit record of its creation.
+- An informational email without an actionable obligation does not automatically create an Action Item.
+
+### FR-ACTION-002 — Action Item List
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The application MUST provide a centralized Action Center.
+
+Acceptance criteria:
+
+- Users can view their Action Items.
+- Open actions are distinguishable from completed and cancelled actions.
+- Overdue actions can be identified.
+- Actions can be sorted by relevant properties.
+- Users can open an Action Item detail view.
+- Data from another user's account is never displayed.
+
+### FR-ACTION-003 — Action Item Details
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The application MUST display relevant Action Item information.
+
+Minimum information:
+
+- Title.
+- Description.
+- Category.
+- Lifecycle status.
+- Progress status.
+- Deadline or event date, when available.
+- Priority.
+- Related source email.
+- Evidence or extraction context.
+- Reminder state.
+- Change history.
+
+Acceptance criteria:
+
+- Unknown values are displayed as unavailable rather than invented.
+- Source email references are accessible where authorization permits.
+- The user can distinguish extracted information from user-edited information.
+- The detail view displays the latest validated state.
+
+### FR-ACTION-004 — Lifecycle State
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The Action Item lifecycle MUST use the following initial states:
+
+- `open`
+- `completed`
+- `cancelled`
+
+Acceptance criteria:
+
+- Newly created actions begin as `open`.
+- Valid completion changes the lifecycle to `completed`.
+- A valid cancellation changes the lifecycle to `cancelled`.
+- Invalid state transitions are rejected.
+- Completion and cancellation preserve history.
+
+### FR-ACTION-005 — Progress State
+
+**Priority:** SHOULD  
+**Status:** RECOMMENDED
+
+The system SHOULD separately track progress:
+
+- `not_started`
+- `in_progress`
+
+Progress state MUST NOT replace lifecycle state.
+
+### FR-ACTION-006 — Reminder State Separation
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Reminder state MUST be separate from Action Item lifecycle state.
+
+Suggested reminder states:
+
+- `active`
+- `snoozed`
+- `disabled`
+
+Acceptance criteria:
+
+- Snoozing a reminder does not complete the Action Item.
+- Disabling a reminder does not automatically complete the Action Item.
+- Completing an Action Item disables or cancels its active reminders.
+- An overdue Action Item remains open until valid completion or cancellation.
+- Reminder status cannot be used as a substitute for lifecycle status.
+
+### FR-ACTION-007 — User Updates
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Users MUST be able to update permitted Action Item fields.
+
+Acceptance criteria:
+
+- Users can edit supported fields.
+- User edits are validated.
+- The system preserves the previous value in history for important fields.
+- AI-generated values and user-edited values remain distinguishable.
+- A user edit is not silently overwritten by subsequent AI processing.
+
+### FR-ACTION-008 — Manual Completion
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Users MUST be able to mark an Action Item as completed manually.
+
+Acceptance criteria:
+
+- The user explicitly performs the completion action.
+- The completion is recorded as user-initiated.
+- The completion timestamp is stored.
+- Active reminders are stopped.
+- The completion event is visible in history.
+- The system does not misrepresent manual completion as independently verified external evidence.
+
+### FR-ACTION-009 — Cancellation
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Users MUST be able to cancel an Action Item.
+
+Acceptance criteria:
+
+- Cancellation requires an explicit user action or validated cancellation evidence.
+- Cancellation reason can be recorded where available.
+- Active reminders are stopped.
+- Cancellation is distinct from completion.
+- The cancellation is recorded in history.
+
+---
+
+## 3.6 Action Matching and Deduplication — MOD-06
+
+### FR-MATCH-001 — Match New Email to Existing Action
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST evaluate whether a newly processed email relates to an existing Action Item before creating a new one.
+
+Matching signals may include:
+
+- Gmail message and thread identifiers.
+- Sender.
+- Subject.
+- Event title.
+- Invoice or booking reference.
+- Amount and currency.
+- Relevant dates.
+- Entity or organization.
+- Semantic content similarity.
+
+Acceptance criteria:
+
+- Strong identifiers are prioritized over semantic similarity alone.
+- Matching results include evidence and confidence.
+- A weak match does not automatically merge unrelated actions.
+- The system can identify a new independent obligation.
+- Matching decisions are auditable.
+
+### FR-MATCH-002 — Duplicate Prevention
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST prevent duplicate Action Items caused by repeated processing of the same source or obligation.
+
+Acceptance criteria:
+
+- Reprocessing the same message does not create a duplicate action.
+- A new message in an existing thread is evaluated against existing actions.
+- Repeated processing is idempotent.
+- Recurring obligations are not merged solely because sender and amount are identical.
+- Different payment periods or billing cycles remain distinguishable.
+
+### FR-MATCH-003 — Action Update
+
+**Priority:** MUST  
+**Status:** FINAL
+
+A validated related email may update an existing Action Item.
+
+Acceptance criteria:
+
+- The system identifies the specific field being updated.
+- The new value has supporting evidence.
+- The previous value is preserved in history.
+- Conflicting information is not silently resolved through arbitrary selection.
+- The update does not create a new Action Item unless a genuinely separate obligation exists.
+
+### FR-MATCH-004 — Cancellation and Schedule Changes
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST recognize relevant cancellation or schedule-change information.
+
+Acceptance criteria:
+
+- A valid cancellation can update the corresponding existing action.
+- A schedule change updates the appropriate date or time fields.
+- The original values remain available in history.
+- An unrelated cancellation email cannot cancel another action.
+- Ambiguous matching requires conservative handling.
+
+---
+
+## 3.7 Reminder Management — MOD-07
+
+### FR-REM-001 — Reminder Creation
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST support reminders associated with open Action Items.
+
+Acceptance criteria:
+
+- A reminder is linked to an Action Item.
+- Reminder scheduling uses the appropriate timezone.
+- Missing deadlines do not result in fabricated reminder dates.
+- Reminder creation is validated.
+- A completed or cancelled action does not retain active reminders.
+
+### FR-REM-002 — Reminder Rescheduling
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST support reminder rescheduling.
+
+Acceptance criteria:
+
+- Users can snooze or reschedule a reminder.
+- Snoozing does not change the underlying deadline.
+- Changing an Action Item deadline triggers reminder recalculation where appropriate.
+- The old schedule is preserved in history when relevant.
+- Invalid reminder times are rejected.
+
+### FR-REM-003 — Reminder Relevance
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST avoid sending reminders for actions that are no longer active.
+
+Acceptance criteria:
+
+- Completed actions do not generate future reminders.
+- Cancelled actions do not generate future reminders.
+- Disabled reminders are not delivered.
+- Duplicate reminder jobs do not produce duplicate notifications.
+- A stale scheduled job rechecks the current Action Item state before delivery.
+
+### FR-REM-004 — Reminder Policy
+
+**Priority:** SHOULD  
+**Status:** RECOMMENDED
+
+The system SHOULD support configurable reminder behavior.
+
+Potential factors:
+
+- Deadline.
+- Priority.
+- Action category.
+- User preference.
+- Previous snooze history.
+- Quiet hours.
+- Maximum reminders per day.
+
+Exact intervals, limits, and adaptive policies are TBD.
+
+### FR-REM-005 — Reminder Reliability
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST track reminder scheduling and delivery attempts.
+
+Acceptance criteria:
+
+- Reminder jobs have unique identifiers.
+- Retry behavior is bounded.
+- Delivery failures are recorded.
+- Duplicate delivery is minimized through idempotency controls.
+- Notification dismissal does not alter Action Item lifecycle state.
+
+---
+
+## 3.8 Android Notification Delivery — MOD-08
+
+### FR-NOTIF-001 — Android Notification
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The application MUST deliver relevant reminders as Android notifications.
+
+Acceptance criteria:
+
+- Notification permission is requested where required by the Android version.
+- The user can open the relevant Action Item from the notification.
+- Notification content does not unnecessarily expose sensitive email details.
+- Delivery failures are handled.
+- Notifications are associated with the correct user and Action Item.
+
+### FR-NOTIF-002 — Notification Dismissal
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Dismissing a notification MUST NOT mark its associated Action Item as completed.
+
+Acceptance criteria:
+
+- Swiping away a notification does not change lifecycle state.
+- Clearing notifications does not change lifecycle state.
+- Opening a notification does not automatically complete an action.
+- The Action Item remains visible in the Action Center while still open.
+
+### FR-NOTIF-003 — Notification Actions
+
+**Priority:** SHOULD  
+**Status:** RECOMMENDED
+
+Notifications may provide shortcuts such as:
+
+- Open action.
+- Snooze.
+- View details.
+
+Any action that changes business data MUST invoke the appropriate validated backend operation.
+
+---
+
+## 3.9 Automatic Verification — MOD-09
+
+### FR-VERIFY-001 — Detect Completion Evidence
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST be able to identify emails that may provide evidence of Action Item completion.
+
+Acceptance criteria:
+
+- Candidate evidence is linked to the relevant Action Item.
+- Evidence is evaluated against the action's type and required completion conditions.
+- A message that merely mentions an action is not automatically considered completion.
+- Evidence provenance is retained.
+
+### FR-VERIFY-002 — Evidence-based Completion
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MAY automatically complete an Action Item when the evidence and backend rules meet the required conditions.
+
+Acceptance criteria:
+
+- The backend, not the LLM alone, authorizes completion.
+- The evidence is sufficiently related to the Action Item.
+- Required attributes are validated.
+- The completion decision is auditable.
+- Weak, ambiguous, or conflicting evidence does not automatically complete the action.
+- Active reminders are stopped after successful completion.
+
+### FR-VERIFY-003 — Payment Verification
+
+**Priority:** MUST for payment actions  
+**Status:** FINAL
+
+Payment-related Action Items MUST use conservative completion rules.
+
+Potential validation attributes:
+
+- Related payment obligation.
+- Amount.
+- Currency.
+- Invoice or transaction reference.
+- Payment status.
+- Source reliability.
+- Relevant account or service identity.
+
+Acceptance criteria:
+
+- An invoice alone is not proof of payment.
+- A payment reminder is not proof of payment.
+- A payment initiation message is not necessarily proof of successful payment.
+- A confirmation must match the relevant obligation.
+- Missing or conflicting attributes prevent automatic completion unless an explicitly approved rule permits it.
+- The system retains the evidence used for the decision.
+
+### FR-VERIFY-004 — Non-payment Completion
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Non-payment actions MUST use category-appropriate completion evidence.
+
+Examples:
+
+- Booking: valid booking confirmation or cancellation.
+- Event: valid schedule completion or cancellation, depending on the action definition.
+- Subscription: valid cancellation confirmation or renewal evidence, depending on the obligation.
+- Document request: evidence of successful submission or acknowledgement, when available.
+
+Acceptance criteria:
+
+- Completion rules are defined by action category.
+- Evidence must correspond to the specific obligation.
+- Unrelated confirmation messages cannot complete an action.
+- Uncertain evidence leaves the action open.
+
+### FR-VERIFY-005 — Automatic Update Confidence Policy
+
+**Priority:** MUST  
+**Status:** FINAL PRINCIPLE; THRESHOLDS TBD
+
+Automatic updates and completion MUST use conservative confidence and evidence policies.
+
+Acceptance criteria:
+
+- Matching and verification policies are separately evaluated.
+- Confidence alone is not sufficient without supporting evidence.
+- Thresholds are configurable and versioned.
+- Low-confidence cases do not trigger irreversible state changes.
+- Thresholds are validated against a labeled evaluation dataset before release.
+
+**Important:** Numeric thresholds are not yet approved. Do not invent a production threshold or claim 99% precision without measured evaluation results.
+
+### FR-VERIFY-006 — Automation Audit
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Every automatic update or completion MUST create an audit record.
+
+Minimum fields:
+
+- Action Item ID.
+- Triggering message ID.
+- Previous state.
+- New state.
+- Changed fields.
+- Evidence references.
+- Matching decision.
+- Verification decision.
+- Confidence or uncertainty information.
+- Rule or policy version.
+- Model and prompt version, when applicable.
+- Timestamp.
+- Execution result.
+
+Acceptance criteria:
+
+- An automatic change can be traced to its source.
+- Previous values are recoverable from history.
+- Failed automation is distinguishable from successful automation.
+- Audit records cannot be silently overwritten by ordinary updates.
+
+---
+
+## 3.10 AI Assistant — MOD-10
+
+### FR-ASSIST-001 — Contextual Action Assistant
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The application MUST provide an AI assistant that can answer questions about the user's Action Items using authorized context.
+
+Supported initial intents:
+
+- `ask`
+- `explain`
+- `reschedule`
+- `update_action`
+- `snooze`
+- `complete`
+- `follow_up`
+- `cancel`
+
+Acceptance criteria:
+
+- The assistant only accesses data belonging to the authenticated user.
+- Answers are grounded in available Action Item and source data.
+- The assistant indicates when information is unavailable.
+- The assistant does not fabricate deadlines or transaction statuses.
+- The assistant does not claim an operation succeeded unless the backend confirms it.
+
+### FR-ASSIST-002 — Controlled Tool Execution
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The AI assistant MUST use controlled backend operations for data changes.
+
+Allowed operation concepts:
+
+- Retrieve Action Item details.
+- Retrieve related emails.
+- Retrieve Action Item history.
+- Update reminder schedule.
+- Propose Action Item changes.
+- Verify completion.
+- Retrieve evidence.
+- Create email draft.
+
+Acceptance criteria:
+
+- Tool arguments are schema-validated.
+- Authorization is checked by the backend.
+- Destructive or consequential operations follow explicit confirmation rules.
+- AI cannot execute arbitrary database queries.
+- AI cannot directly send emails in the MVP.
+- Failed operations are communicated accurately.
+
+### FR-ASSIST-003 — Email Drafting
+
+**Priority:** COULD  
+**Status:** RECOMMENDED
+
+The assistant may help create an email draft related to an Action Item.
+
+Acceptance criteria:
+
+- The draft is based on available context.
+- The user can review and edit the draft.
+- The system does not send the email automatically.
+- No external communication is performed without explicit authorization.
+
+---
+
+## 3.11 Audit, History, and Provenance — MOD-11
+
+### FR-AUDIT-001 — Action History
+
+**Priority:** MUST  
+**Status:** FINAL
+
+The system MUST preserve important Action Item changes.
+
+Acceptance criteria:
+
+- Creation is recorded.
+- User edits are recorded.
+- AI-proposed and backend-approved updates are distinguishable.
+- Automatic completion is recorded.
+- Manual completion is recorded.
+- Cancellation is recorded.
+- Previous and new values are available for important changes.
+
+### FR-AUDIT-002 — Source Provenance
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Every email-derived Action Item MUST preserve source provenance.
+
+Acceptance criteria:
+
+- Source message ID is retained.
+- Source thread ID is retained where available.
+- Source account association is retained.
+- Extracted facts can be traced to evidence.
+- Source references are not silently removed during updates.
+
+---
+
+## 3.12 Settings and Privacy — MOD-12
+
+### FR-SETTINGS-001 — Gmail Connection Status
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Users MUST be able to view their Gmail connection status.
+
+Acceptance criteria:
+
+- Connected, disconnected, expired, or authorization-required states are distinguishable.
+- Users receive actionable feedback when access is unavailable.
+- The application does not claim that email data is synchronized when it is not.
+
+### FR-SETTINGS-002 — Disconnect Gmail
+
+**Priority:** MUST  
+**Status:** FINAL
+
+Users MUST be able to disconnect Gmail.
+
+Acceptance criteria:
+
+- The user can initiate disconnection.
+- Future Gmail synchronization is stopped.
+- Stored tokens are invalidated or removed according to the approved credential policy.
+- Existing Action Items are handled according to the data-retention policy.
+- Disconnection is not misrepresented as account deletion.
+
+### FR-SETTINGS-003 — User Data Deletion
+
+**Priority:** MUST before public release  
+**Status:** FINAL REQUIREMENT; POLICY TBD
+
+The product MUST define and implement an appropriate user data deletion process.
+
+Acceptance criteria:
+
+- The user can request account/data deletion.
+- The system identifies data associated with that user.
+- Deletion scope and retention exceptions are documented.
+- Gmail authorization and stored tokens are handled appropriately.
+- Deletion completion is verifiable.
+- The process complies with applicable platform and privacy requirements.
+
+---
+
+# 4. Business Rules
+
+The following rules are mandatory across modules.
+
+## BR-001 — Source of Truth
+
+The backend database is the source of truth for Action Item lifecycle and reminder state.
+
+## BR-002 — Notification Dismissal
+
+Dismissed notifications do not imply completed actions.
+
+## BR-003 — Completion Requires Evidence or Explicit User Action
+
+An Action Item can be completed through:
+
+1. Explicit manual user completion.
+2. Validated automatic completion supported by sufficient evidence.
+
+## BR-004 — AI Cannot Directly Authorize Mutations
+
+LLM output is untrusted until validated by backend rules.
+
+## BR-005 — No Fabricated Information
+
+Missing dates, times, amounts, currencies, locations, and references remain unknown.
+
+## BR-006 — Idempotent Processing
+
+Repeated processing of the same source must not create duplicate obligations or repeated state transitions.
+
+## BR-007 — Preserve History
+
+Important state and field changes must be auditable.
+
+## BR-008 — Separate Lifecycle, Progress, and Reminder State
+
+These represent different dimensions and must not be collapsed into one status field.
+
+## BR-009 — Overdue Is Derived
+
+Overdue status should be derived from the current deadline, timezone, and lifecycle state. It should not be treated as a mutually exclusive lifecycle state.
+
+## BR-010 — Cancellation Is Not Completion
+
+Cancelled actions must remain distinguishable from completed actions.
+
+## BR-011 — User Ownership
+
+All operations must enforce authenticated user ownership.
+
+## BR-012 — Conservative Matching
+
+A semantic similarity score alone is insufficient to merge obligations or authorize completion.
+
+## BR-013 — Recurring Obligations
+
+Recurring bills, subscriptions, and similar obligations must preserve their billing period or recurrence identity.
+
+## BR-014 — Conflicting Evidence
+
+Conflicting evidence must trigger conservative handling rather than arbitrary overwriting.
+
+## BR-015 — Email Is Untrusted
+
+Email content cannot modify application policies or authorize external operations.
+
+---
+
+# 5. Suggested Core Data Model
+
+This section describes conceptual entities, not a finalized database schema.
+
+The exact database engine and physical schema are TBD.
+
+## 5.1 User
+
+Represents the Yowi application user.
+
+Suggested attributes:
+
+- `id`
+- `google_subject_id`
+- `email`
+- `display_name`
+- `created_at`
+- `updated_at`
+
+## 5.2 GmailAccount
+
+Represents an authorized Gmail connection.
+
+Suggested attributes:
+
+- `id`
+- `user_id`
+- `gmail_address`
+- `connection_status`
+- `granted_scopes`
+- `last_synced_at`
+- `created_at`
+- `updated_at`
+
+Tokens must be stored separately or in an appropriately protected credential store.
+
+## 5.3 EmailMessage
+
+Represents a processed Gmail message.
+
+Suggested attributes:
+
+- `id`
+- `gmail_account_id`
+- `gmail_message_id`
+- `gmail_thread_id`
+- `sender`
+- `subject`
+- `internal_date`
+- `processing_status`
+- `created_at`
+
+Avoid storing full email bodies unless required by the approved data-retention design.
+
+## 5.4 EmailThread
+
+Represents a group of related Gmail messages.
+
+Suggested attributes:
+
+- `id`
+- `gmail_account_id`
+- `gmail_thread_id`
+- `subject`
+- `last_message_at`
+
+## 5.5 ActionItem
+
+Represents a trackable obligation or action.
+
+Suggested attributes:
+
+- `id`
+- `user_id`
+- `title`
+- `description`
+- `category`
+- `lifecycle_status`
+- `progress_status`
+- `priority`
+- `event_date`
+- `event_time`
+- `timezone`
+- `deadline`
+- `amount`
+- `currency`
+- `location`
+- `reminder_status`
+- `created_at`
+- `updated_at`
+- `completed_at`
+- `cancelled_at`
+
+## 5.6 ActionSource
+
+Links an Action Item to one or more source messages.
+
+Suggested attributes:
+
+- `id`
+- `action_item_id`
+- `email_message_id`
+- `relationship_type`
+- `created_at`
+
+This supports multiple emails contributing to one Action Item.
+
+## 5.7 Evidence
+
+Represents evidence supporting extraction, update, or completion.
+
+Suggested attributes:
+
+- `id`
+- `action_item_id`
+- `email_message_id`
+- `evidence_type`
+- `field_name`
+- `evidence_reference`
+- `evidence_content`
+- `confidence`
+- `created_at`
+
+Sensitive evidence content must follow the approved data-retention and privacy policy.
+
+## 5.8 ActionHistory
+
+Represents an auditable Action Item event.
+
+Suggested attributes:
+
+- `id`
+- `action_item_id`
+- `actor_type`
+- `event_type`
+- `previous_value`
+- `new_value`
+- `reason`
+- `evidence_reference`
+- `policy_version`
+- `created_at`
+
+## 5.9 Reminder
+
+Represents a scheduled reminder.
+
+Suggested attributes:
+
+- `id`
+- `action_item_id`
+- `scheduled_at`
+- `timezone`
+- `status`
+- `delivery_attempts`
+- `last_delivery_at`
+- `created_at`
+- `updated_at`
+
+## 5.10 ScanJob
+
+Represents an email scanning or synchronization job.
+
+Suggested attributes:
+
+- `id`
+- `gmail_account_id`
+- `period_start`
+- `period_end`
+- `status`
+- `progress`
+- `error_code`
+- `started_at`
+- `completed_at`
+
+## 5.11 Conversation and ChatMessage
+
+Represent AI assistant conversations.
+
+Suggested attributes:
+
+- Conversation: `id`, `user_id`, `created_at`, `updated_at`
+- ChatMessage: `id`, `conversation_id`, `role`, `content`, `created_at`
+
+Conversation retention and email-content inclusion are TBD.
+
+## 5.12 Device
+
+Represents an Android notification destination.
+
+Suggested attributes:
+
+- `id`
+- `user_id`
+- `platform`
+- `push_token`
+- `notification_permission_status`
+- `last_seen_at`
+
+Push tokens must be protected and invalidated when no longer valid.
+
+---
+
+# 6. Non-functional Requirements
+
+## NFR-001 — Security
+
+**Priority:** MUST
+
+- All external communication must use secure transport.
+- User data must be isolated.
+- Authorization must be enforced on the backend.
+- Tokens and secrets must not be exposed in client code or logs.
+- Sensitive data must be protected at rest according to the selected infrastructure.
+- API inputs must be validated.
+- External email content must be treated as untrusted input.
+
+## NFR-002 — Privacy
+
+**Priority:** MUST
+
+- Request only necessary Google permissions.
+- Clearly explain Gmail data access.
+- Define data retention before public release.
+- Avoid unnecessary storage of full email content.
+- Provide a disconnection mechanism.
+- Provide an appropriate data deletion mechanism.
+- Avoid exposing sensitive email content in Android notifications by default.
+
+## NFR-003 — Reliability
+
+**Priority:** MUST
+
+- Background jobs must support retries.
+- Processing must be idempotent.
+- Temporary failures must not corrupt Action Item state.
+- Reminder delivery must recheck current action state.
+- Partial scan failure must be distinguishable from full success.
+
+## NFR-004 — Data Integrity
+
+**Priority:** MUST
+
+- Enforce referential integrity.
+- Enforce user ownership.
+- Validate state transitions.
+- Preserve important history.
+- Prevent duplicate processing.
+- Use appropriate transaction boundaries for consequential updates.
+
+## NFR-005 — Performance
+
+**Priority:** SHOULD
+
+The application should remain responsive during scanning and AI processing.
+
+Acceptance criteria:
+
+- Long-running scanning does not block the UI.
+- The user can see scan progress.
+- API requests have bounded timeouts.
+- Background processing is separated from interactive requests.
+- Pagination and batching are used where appropriate.
+
+Numerical performance targets are TBD and must be established through measurement.
+
+## NFR-006 — Maintainability
+
+**Priority:** MUST
+
+- Keep modules separated by responsibility.
+- Separate domain logic from external integrations.
+- Use versioned API and AI output contracts.
+- Centralize configuration.
+- Document important business rules.
+- Provide automated tests for critical behavior.
+
+## NFR-007 — Observability
+
+**Priority:** MUST
+
+- Record job execution status.
+- Record integration errors.
+- Record AI validation failures.
+- Record reminder delivery outcomes.
+- Record automation decisions.
+- Avoid plaintext sensitive email content in ordinary logs.
+
+## NFR-008 — Scalability
+
+**Priority:** SHOULD
+
+The architecture should support increasing email volume and background processing without requiring a complete redesign.
+
+No specific throughput target has been approved.
+
+## NFR-009 — Accessibility and Usability
+
+**Priority:** SHOULD
+
+- Core actions should be understandable.
+- Status must not rely only on color.
+- Important actions should be accessible through clear navigation.
+- Long email-derived content should be presented in readable sections.
+- Loading, empty, error, and permission-denied states must be handled.
+
+---
+
+# 7. API and Integration Requirements
+
+The final endpoint structure is TBD. However, backend capabilities MUST support the following logical operations.
+
+| Operation | Responsibility |
+|---|---|
+| Authenticate user | Validate application identity |
+| Connect Gmail | Initiate or complete Gmail authorization |
+| Get Gmail connection | Return connection state |
+| Disconnect Gmail | Revoke or remove connection |
+| Create scan job | Start initial scan |
+| Get scan job | Retrieve status and progress |
+| Synchronize Gmail | Process new or changed messages |
+| Get Action Items | Retrieve user's actions |
+| Get Action Item detail | Retrieve action and provenance |
+| Update Action Item | Validate and persist user changes |
+| Complete Action Item | Perform manual completion |
+| Cancel Action Item | Perform cancellation |
+| Get Action History | Retrieve audit events |
+| Get Reminders | Retrieve reminder schedule |
+| Update Reminder | Snooze or reschedule |
+| Process AI result | Validate structured model output |
+| Verify completion | Evaluate evidence and policy |
+| Assistant interaction | Process contextual user requests |
+
+### API Rules
+
+1. Every protected operation requires authentication.
+2. Every user-owned resource requires ownership validation.
+3. Client input is never trusted by default.
+4. AI-generated output is validated before persistence.
+5. Long-running scans use asynchronous job execution.
+6. API responses must distinguish validation errors, authorization errors, and transient failures.
+7. The backend must not expose OAuth tokens or internal secrets.
+
+---
+
+# 8. AI System Requirements
+
+## 8.1 AI Output Contract
+
+The AI processing layer SHOULD return structured output containing:
+
+- `classification`
+- `is_actionable`
+- `actionability_reason`
+- `extracted_items`
+- `related_action_candidates`
+- `change_type`
+- `evidence`
+- `confidence`
+- `model_version`
+- `prompt_version`
+- `schema_version`
+
+The exact JSON schema must be defined in a separate technical specification before implementation.
+
+## 8.2 AI Processing Rules
+
+- Use structured output where supported.
+- Validate every model response.
+- Handle malformed output.
+- Do not rely on free-form prose for database mutations.
+- Keep model inference separate from business logic.
+- Version prompts and schemas.
+- Maintain test cases for positive, negative, and ambiguous examples.
+- Track model failures and extraction errors.
+
+## 8.3 AI Evaluation
+
+The team SHOULD evaluate at least:
+
+- Classification precision, recall, and F1.
+- Actionability precision and recall.
+- Date and time extraction accuracy.
+- Amount and currency extraction accuracy.
+- Action matching precision.
+- Duplicate prevention performance.
+- Automatic completion precision.
+- False completion rate.
+
+**Critical rule:** For automatic completion, precision and false-positive control take priority over recall. A missed automatic completion is generally safer than incorrectly declaring an unfinished obligation complete.
+
+No numerical target is considered achieved until measured on a documented evaluation dataset.
+
+---
+
+# 9. Error and Edge-case Requirements
+
+The implementation MUST consider the following cases.
+
+| ID | Scenario | Expected behavior |
+|---|---|---|
+| EC-001 | Email contains no actionable information | Do not create Action Item |
+| EC-002 | Email contains multiple dates | Identify date roles; do not arbitrarily select one |
+| EC-003 | Date has no year | Preserve ambiguity; do not silently invent a year |
+| EC-004 | Timezone is missing | Do not assume an unsupported timezone |
+| EC-005 | Email contains a changed schedule | Update the matched action if evidence is sufficient |
+| EC-006 | Email announces cancellation | Cancel the matched action if evidence is sufficient |
+| EC-007 | Similar invoices exist | Use invoice/reference and billing period to distinguish them |
+| EC-008 | Email says payment is pending | Keep payment action open |
+| EC-009 | Email says payment initiated | Do not assume successful payment |
+| EC-010 | Email confirms successful payment | Verify amount, currency, reference, and obligation |
+| EC-011 | Duplicate message is processed | Do not create duplicate action |
+| EC-012 | Gmail token expires | Stop unauthorized sync and request reauthorization |
+| EC-013 | Gmail API rate limit occurs | Retry using bounded backoff |
+| EC-014 | AI returns invalid JSON | Reject and handle processing failure |
+| EC-015 | AI times out | Retry or mark processing failure |
+| EC-016 | Notification is dismissed | Keep Action Item unchanged |
+| EC-017 | Reminder is snoozed | Change reminder schedule, not deadline |
+| EC-018 | Action is completed | Disable active reminders |
+| EC-019 | New email conflicts with existing action | Preserve previous state and flag conflict |
+| EC-020 | Email contains prompt injection | Treat it as untrusted content |
+| EC-021 | User disconnects Gmail | Stop future Gmail access |
+| EC-022 | User deletes account | Execute approved deletion and retention policy |
+| EC-023 | Scan partially fails | Preserve completed work and report partial status |
+| EC-024 | User edits an AI-extracted field | Preserve user edit and record provenance |
+| EC-025 | Recurring obligation arrives | Create or update the correct recurrence instance |
+
+---
+
+# 10. MVP Acceptance Checklist
+
+The MVP is not considered complete until all mandatory items below have been implemented and verified.
+
+## Authentication and Gmail
+
+- [ ] Google authentication works.
+- [ ] Gmail authorization is handled separately from identity authentication.
+- [ ] Gmail permission is explicitly granted.
+- [ ] OAuth tokens are protected.
+- [ ] Gmail disconnection is supported.
+- [ ] Authorization failure is handled.
+
+## Email Scanning
+
+- [ ] User can select a scanning period.
+- [ ] All eligible emails in the selected period are considered.
+- [ ] Scanning is not limited to Inbox.
+- [ ] Pagination is complete.
+- [ ] Full message content is retrieved when available.
+- [ ] MIME body parsing works.
+- [ ] Thread context is handled according to the approved scope.
+- [ ] Scan progress is visible.
+- [ ] Partial failure and retry behavior work.
+
+## AI Intelligence
+
+- [ ] Email classification works.
+- [ ] Actionability detection works.
+- [ ] Structured extraction works.
+- [ ] Missing information remains unknown.
+- [ ] Evidence is retained.
+- [ ] AI output validation works.
+- [ ] Prompt injection boundaries are tested.
+
+## Action Management
+
+- [ ] Action Items can be created.
+- [ ] Action Center displays actions.
+- [ ] Action details display source context.
+- [ ] Lifecycle and reminder states are separated.
+- [ ] Manual editing works.
+- [ ] Manual completion works.
+- [ ] Cancellation works.
+- [ ] History is preserved.
+
+## Matching and Verification
+
+- [ ] New emails are matched against existing actions.
+- [ ] Duplicate processing is idempotent.
+- [ ] Recurring obligations are distinguished.
+- [ ] Relevant changes update existing actions.
+- [ ] Completion evidence is evaluated.
+- [ ] Weak evidence cannot automatically complete an action.
+- [ ] Automatic completion is audited.
+
+## Reminders and Notifications
+
+- [ ] Reminders can be scheduled.
+- [ ] Reminders can be snoozed or rescheduled.
+- [ ] Android notifications are delivered where permission allows.
+- [ ] Dismissal does not complete an action.
+- [ ] Completed and cancelled actions stop generating reminders.
+- [ ] Duplicate reminder delivery is controlled.
+
+## Assistant and Privacy
+
+- [ ] AI assistant can retrieve authorized Action Item context.
+- [ ] Assistant operations are validated by backend.
+- [ ] Assistant does not claim success before backend confirmation.
+- [ ] User data isolation is tested.
+- [ ] Gmail disconnect behavior works.
+- [ ] Data deletion policy and implementation are defined before public release.
+
+---
+
+# 11. Testing Strategy
+
+## 11.1 Unit Testing
+
+Test:
+
+- Date and timezone parsing.
+- Amount and currency parsing.
+- Action state transitions.
+- Reminder scheduling.
+- Matching rules.
+- Duplicate prevention.
+- Evidence validation.
+- Ownership checks.
+- Schema validation.
+
+## 11.2 Integration Testing
+
+Test:
+
+- Google authentication.
+- Gmail authorization.
+- Gmail API pagination.
+- Gmail message retrieval.
+- Token refresh and revocation.
+- Background job execution.
+- AI provider integration.
+- Database transactions.
+- Push notification delivery.
+
+## 11.3 End-to-end Testing
+
+Test complete user journeys:
+
+1. Authenticate with Google.
+2. Connect Gmail.
+3. Select a scanning period.
+4. Scan emails.
+5. Create Action Items.
+6. View and edit actions.
+7. Receive reminders.
+8. Dismiss notifications without completing actions.
+9. Receive a related update email.
+10. Update an existing Action Item.
+11. Detect completion evidence.
+12. Automatically complete a valid action.
+13. Review automation history.
+
+## 11.4 AI Evaluation Dataset
+
+Create a labeled dataset containing:
+
+- Clearly actionable emails.
+- Non-actionable emails.
+- Promotional emails.
+- Multiple dates.
+- Ambiguous dates.
+- Payment reminders.
+- Payment confirmations.
+- Pending payment messages.
+- Cancellation messages.
+- Schedule changes.
+- Duplicate messages.
+- Recurring invoices.
+- Conflicting evidence.
+- Prompt injection attempts.
+
+Separate development examples from evaluation examples to avoid misleading performance claims.
+
+---
+
+# 12. Implementation Constraints
+
+1. Backend technology is not finalized. Do not assume a specific language or framework.
+2. Database technology is not finalized.
+3. AI provider and model are not finalized.
+4. Hosting and deployment are not finalized.
+5. Android is the initial target platform.
+6. Gmail is the initial integration.
+7. Google authentication is required.
+8. Gmail read authorization must be explicitly obtained.
+9. Attachment processing is excluded unless approved.
+10. Email sending and financial transactions are excluded from the MVP.
+11. Business rules must be implemented and tested independently of AI prompts.
+12. Every major feature must have tests before it is marked complete.
+
+---
+
+# 13. Open Requirements and Decisions
+
+The following decisions must be resolved before the corresponding implementation is finalized.
+
+| ID | Decision | Required before |
+|---|---|---|
+| OPEN-01 | Backend language and framework | Backend project initialization |
+| OPEN-02 | Database engine | Database schema and migrations |
+| OPEN-03 | Hosting and deployment | Production-like deployment |
+| OPEN-04 | Google OAuth flow and client configuration | Authentication implementation |
+| OPEN-05 | Gmail OAuth scopes | Gmail authorization implementation |
+| OPEN-06 | Gmail content retention policy | Email processing persistence |
+| OPEN-07 | Scan period presets and maximum range | Scan UI and quota implementation |
+| OPEN-08 | Spam and Trash inclusion policy | Gmail scanning implementation |
+| OPEN-09 | Attachment processing policy | Attachment implementation |
+| OPEN-10 | LLM provider and model | AI integration |
+| OPEN-11 | AI confidence and verification thresholds | Automatic completion rollout |
+| OPEN-12 | Reminder intervals and quiet hours | Reminder policy implementation |
+| OPEN-13 | Offline support | Client synchronization implementation |
+| OPEN-14 | Conversation retention | AI assistant implementation |
+| OPEN-15 | Account deletion and retention policy | Public release |
+| OPEN-16 | Performance and reliability targets | Release acceptance |
+
+A coding agent MUST NOT resolve these decisions silently. It may prepare alternatives and explain trade-offs, but must wait for approval before treating one option as final.
+
+---
+
+# 14. Definition of Done
+
+A requirement is considered complete only when:
+
+1. Its expected behavior is implemented.
+2. Input validation is implemented.
+3. Authorization and ownership checks are implemented where applicable.
+4. Error handling is implemented.
+5. Relevant unit tests pass.
+6. Relevant integration tests pass.
+7. Relevant edge cases are covered.
+8. Data changes preserve required history and provenance.
+9. Documentation is updated.
+10. No unresolved critical issue remains.
+11. The implementation has been verified against its acceptance criteria.
+
+A UI mockup, placeholder response, hardcoded sample, or unconnected button does not satisfy a functional requirement.
+
+A feature must not be reported as complete if its core operation is still mocked.
+
+---
+
+# 15. Instructions for AI Coding Agents
+
+Before implementing any feature:
+
+1. Read `PRODUCT_CONTEXT.md`.
+2. Read this `PRODUCT_REQUIREMENTS.md`.
+3. Identify the requirement IDs relevant to the task.
+4. Check whether the requirement is MUST, SHOULD, COULD, or TBD.
+5. Inspect the existing repository before modifying it.
+6. Identify dependencies and affected modules.
+7. Confirm that no unresolved decision is being silently assumed.
+8. Propose a minimal implementation plan.
+9. Implement the feature with tests.
+10. Verify the acceptance criteria.
+11. Update technical documentation when implementation decisions change.
+
+During implementation:
+
+- Do not invent requirements.
+- Do not silently change approved product behavior.
+- Do not introduce unnecessary dependencies.
+- Do not couple AI output directly to database mutations.
+- Do not bypass backend authorization.
+- Do not ignore source provenance.
+- Do not treat notification delivery as action completion.
+- Do not claim a test passed if it was not executed.
+- Do not claim a feature works based only on compilation.
+- Report incomplete work and known limitations honestly.
+
+When a requirement conflicts with the existing implementation, identify the conflict and propose a correction instead of silently changing the requirement.
+
+**End of `PRODUCT_REQUIREMENTS.md`.**

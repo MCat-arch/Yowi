@@ -1,0 +1,1171 @@
+# DATABASE AND API CONTRACTS
+## Yowi — AI-Powered Intelligent Notification Center
+
+**Document Type:** Data Model, Database Specification & API Contracts  
+**Status:** Technical Contract Specification  
+**Project:** Yowi  
+**Platform:** Android-first  
+**Backend Technology:** TBD  
+**Database Technology:** TBD  
+**API Protocol:** TBD
+
+---
+
+# 1. Document Purpose
+
+Dokumen ini mendefinisikan kontrak data dan komunikasi antarmodul dalam sistem Yowi.
+
+Dokumen menjadi acuan implementasi untuk:
+
+1. Struktur entitas dan relasi data.
+2. Ownership dan batas akses data.
+3. Data lifecycle dan persistence rules.
+4. Kontrak request-response API.
+5. Kontrak internal antarmodul.
+6. Kontrak AI input-output.
+7. Event dan asynchronous processing.
+8. Idempotency dan concurrency.
+9. Validation dan error handling.
+10. Audit history dan data provenance.
+
+Dokumen ini harus digunakan bersama `SYSTEM_ARCHITECTURE_AND_AI_SPEC.md`.
+
+Jika dokumen arsitektur menjelaskan tanggung jawab dan alur sistem, dokumen ini menjelaskan bentuk data dan kontrak yang harus dipatuhi ketika modul berkomunikasi.
+
+# 2. Contract Principles
+
+## 2.1 Single Source of Truth
+
+Backend menjadi pemilik authoritative business state.
+
+Android application dapat menyimpan cache atau local state, tetapi tidak boleh menjadi sumber kebenaran untuk:
+
+- Action Item lifecycle.
+- Verification outcome.
+- Reminder scheduling state.
+- Gmail synchronization state.
+- Audit history.
+
+Gmail tetap menjadi sumber asli untuk informasi email.
+
+## 2.2 Data Provenance
+
+Setiap Action Item yang berasal dari email harus dapat ditelusuri ke sumbernya.
+
+Sistem harus mampu menjawab:
+
+- Email mana yang menghasilkan Action Item?
+- Apakah Action Item berasal dari email baru atau pembaruan?
+- Bukti apa yang digunakan untuk memperbarui status?
+- Proses apa yang melakukan perubahan?
+- Kapan perubahan terjadi?
+
+## 2.3 No Invented Data
+
+Jika nilai tidak tersedia atau tidak dapat ditentukan, gunakan `null` jika field bersifat nullable.
+
+Jangan mengarang tanggal, nominal, currency, reference ID, atau informasi lain.
+
+## 2.4 Explicit Data Types
+
+- Gunakan identifier yang konsisten.
+- Gunakan ISO 8601 untuk timestamp yang dipertukarkan melalui API.
+- Sertakan timezone atau gunakan UTC secara eksplisit.
+- Gunakan decimal-safe representation untuk nominal uang.
+- Jangan menggunakan floating-point sebagai representasi utama nominal uang.
+- Gunakan enum untuk field dengan pilihan terbatas.
+- Bedakan field nullable dan field wajib.
+
+## 2.5 User Data Isolation
+
+Semua data milik pengguna harus memiliki ownership yang jelas.
+
+Setiap query dan API harus memvalidasi bahwa resource memang dimiliki atau dapat diakses oleh pengguna yang sedang terautentikasi.
+
+# 3. Data Domain Overview
+
+Entitas utama:
+
+| Domain | Entities | Purpose |
+|---|---|---|
+| Identity | User | Application user |
+| Gmail Integration | GmailAccount | Connected Gmail account and authorization metadata |
+| Email | EmailMessage, EmailThread | Email source and context |
+| Scanning | ScanJob | Track scanning process |
+| AI Processing | AIAnalysis | Track classification and extraction results |
+| Action Management | ActionItem | Main user-managed obligation or activity |
+| Provenance | ActionSource | Connect Action Item to source messages |
+| History | ActionHistory | Record Action Item changes |
+| Verification | Evidence, VerificationRecord | Store supporting evidence and verification outcomes |
+| Reminder | Reminder | Manage scheduled reminders |
+| Notification | Device, NotificationDelivery | Track registered devices and notification delivery |
+| Assistant | Conversation, ChatMessage | Store AI Assistant conversations |
+| Reliability | OutboxEvent | Reliable asynchronous event dispatch, if implemented |
+
+The final physical schema may differ according to the selected database technology, but the logical contracts must remain consistent.
+
+# 4. Entity Specifications
+
+## 4.1 User
+
+Represents an authenticated Yowi user.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Internal user ID |
+| google_subject_id | String | Yes | Stable Google identity subject |
+| email | String | Yes | User email address |
+| display_name | String | No | Display name |
+| timezone | String | Yes | User's IANA timezone |
+| created_at | Timestamp | Yes | Creation time |
+| updated_at | Timestamp | Yes | Last update time |
+
+Rules:
+
+- `google_subject_id` must be unique.
+- Do not use email address as the only permanent identity key.
+- Timezone must be explicitly stored.
+- Never expose internal authentication credentials through ordinary user APIs.
+
+## 4.2 GmailAccount
+
+Represents a Gmail account connected to a Yowi user.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Internal Gmail account ID |
+| user_id | UUID/string | Yes | Owner |
+| google_account_subject | String | Yes | Google account identity |
+| email_address | String | Yes | Connected Gmail address |
+| authorization_status | Enum | Yes | Connection state |
+| granted_scopes | Array/string | No | Granted OAuth scopes |
+| token_reference | String | No | Secure token storage reference |
+| history_id | String | No | Gmail synchronization cursor |
+| last_synced_at | Timestamp | No | Last successful sync |
+| created_at | Timestamp | Yes | Creation time |
+| updated_at | Timestamp | Yes | Last update time |
+
+Authorization status examples:
+
+- `connected`
+- `expired`
+- `revoked`
+- `disconnected`
+- `reauthorization_required`
+
+Rules:
+
+- Refresh tokens must not be returned in API responses.
+- Token storage must use a secure mechanism.
+- One user may connect multiple Gmail accounts if supported by product policy.
+- Gmail account ownership must be validated on every operation.
+
+## 4.3 EmailMessage
+
+Represents an email retrieved from Gmail.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Internal email record ID |
+| gmail_account_id | UUID/string | Yes | Connected Gmail account |
+| gmail_message_id | String | Yes | Original Gmail message ID |
+| gmail_thread_id | String | Yes | Original Gmail thread ID |
+| sender | String | No | Sender information |
+| recipients | JSON/array | No | Recipient information |
+| subject | String | No | Email subject |
+| received_at | Timestamp | Yes | Gmail received timestamp |
+| normalized_body | Text | No | Normalized email content |
+| labels | JSON/array | No | Gmail labels |
+| content_hash | String | No | Optional content fingerprint |
+| processing_status | Enum | Yes | Processing state |
+| created_at | Timestamp | Yes | Record creation time |
+
+Processing status:
+
+- `pending`
+- `processing`
+- `processed`
+- `failed`
+- `ignored`
+
+Constraints:
+
+- Unique `(gmail_account_id, gmail_message_id)`.
+- Reprocessing must not create a second record for the same Gmail message.
+- Store only the email content necessary for product functionality.
+- Define retention and deletion rules separately.
+
+## 4.4 EmailThread
+
+Represents a Gmail conversation thread when thread-level context is needed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Internal thread record ID |
+| gmail_account_id | UUID/string | Yes | Gmail account |
+| gmail_thread_id | String | Yes | Original Gmail thread ID |
+| latest_message_at | Timestamp | No | Latest known message time |
+| created_at | Timestamp | Yes | Creation time |
+| updated_at | Timestamp | Yes | Last update |
+
+Constraint:
+
+- Unique `(gmail_account_id, gmail_thread_id)`.
+
+EmailMessage records reference their corresponding thread.
+
+## 4.5 ScanJob
+
+Tracks an email scanning operation.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Scan job ID |
+| user_id | UUID/string | Yes | Owner |
+| gmail_account_id | UUID/string | Yes | Source Gmail account |
+| period_start | Timestamp | Yes | Inclusive start boundary |
+| period_end | Timestamp | Yes | Exclusive end boundary |
+| timezone | String | Yes | Timezone used for requested period |
+| status | Enum | Yes | Scan status |
+| total_discovered | Integer | No | Discovered messages |
+| total_processed | Integer | No | Processed messages |
+| total_failed | Integer | No | Failed messages |
+| started_at | Timestamp | No | Start time |
+| completed_at | Timestamp | No | Completion time |
+| error_summary | Text | No | High-level failure summary |
+| created_at | Timestamp | Yes | Creation time |
+
+Status:
+
+- `queued`
+- `processing`
+- `completed`
+- `partially_completed`
+- `failed`
+- `cancelled`
+
+Rules:
+
+- Start and end boundaries must be explicit.
+- `period_start` must be earlier than `period_end`.
+- Define whether a new scan can overlap with an existing scan.
+- Scan progress must not be inferred solely from the number of discovered messages.
+
+## 4.6 AIAnalysis
+
+Stores the result and metadata of AI processing.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Analysis ID |
+| email_message_id | UUID/string | Yes | Source email |
+| model_provider | String | No | Model provider |
+| model_name | String | No | Model identifier |
+| prompt_version | String | No | Prompt version |
+| schema_version | String | Yes | Output schema version |
+| relevance | Enum | Yes | Relevance classification |
+| category | Enum | No | Information category |
+| extraction_result | JSON | No | Structured extraction |
+| confidence | Decimal | No | Model confidence, if available |
+| processing_status | Enum | Yes | Analysis state |
+| error_code | String | No | Processing error |
+| created_at | Timestamp | Yes | Analysis time |
+
+Rules:
+
+- Preserve the schema version.
+- Store enough metadata to reproduce or audit the analysis.
+- Confidence is supporting metadata, not proof of correctness.
+- Raw model output should not automatically be treated as trusted business data.
+
+## 4.7 ActionItem
+
+The primary user-managed entity in Yowi.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Action Item ID |
+| user_id | UUID/string | Yes | Owner |
+| title | String | Yes | Action title |
+| description | Text | No | Details |
+| category | Enum | Yes | Action category |
+| lifecycle_status | Enum | Yes | `open`, `completed`, `cancelled` |
+| progress_status | Enum | Yes | `not_started`, `in_progress` |
+| priority | Enum | No | Priority |
+| required_action | Text | No | Expected user action |
+| deadline_at | Timestamp | No | Deadline |
+| event_at | Timestamp | No | Event or activity time |
+| timezone | String | No | Relevant timezone |
+| amount | Decimal string | No | Monetary amount |
+| currency | String | No | Currency code |
+| organization | String | No | Related organization |
+| reference_code | String | No | Invoice, booking, or other reference |
+| completed_at | Timestamp | No | Completion time |
+| cancelled_at | Timestamp | No | Cancellation time |
+| created_at | Timestamp | Yes | Creation time |
+| updated_at | Timestamp | Yes | Last update |
+
+Category examples:
+
+- `event`
+- `deadline`
+- `payment`
+- `subscription`
+- `booking`
+- `request`
+- `schedule_update`
+- `cancellation`
+- `confirmation`
+- `general_information`
+
+Priority examples:
+
+- `low`
+- `medium`
+- `high`
+- `urgent`
+
+Rules:
+
+- `lifecycle_status` is separate from `progress_status`.
+- `reminder_status` does not belong to ActionItem lifecycle.
+- `is_overdue` should be derived.
+- Amount must use decimal-safe representation.
+- Deadline and event time must not be conflated.
+- Completed and cancelled items must not have active reminders.
+- Changes must be recorded in ActionHistory.
+
+## 4.8 ActionSource
+
+Connects an Action Item to one or more source emails.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Source link ID |
+| action_item_id | UUID/string | Yes | Related Action Item |
+| email_message_id | UUID/string | Yes | Source email |
+| relationship_type | Enum | Yes | Source relationship |
+| evidence_summary | Text | No | Relevant extracted evidence |
+| created_at | Timestamp | Yes | Link creation time |
+
+Relationship types:
+
+- `created_from`
+- `updated_from`
+- `completion_evidence`
+- `cancellation_evidence`
+- `supporting_context`
+
+Constraints:
+
+- Prevent duplicate relationship records.
+- One Action Item may reference multiple emails.
+- An email may relate to multiple Action Items when appropriate.
+
+## 4.9 ActionHistory
+
+Stores consequential Action Item changes.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | History ID |
+| action_item_id | UUID/string | Yes | Target Action Item |
+| actor_type | Enum | Yes | User, system, AI-assisted process |
+| actor_id | String | No | Actor identifier |
+| change_type | String | Yes | Change category |
+| previous_values | JSON | No | Previous values |
+| new_values | JSON | No | Updated values |
+| source_id | String | No | Related source |
+| verification_record_id | UUID/string | No | Verification reference |
+| reason | Text | No | Explanation |
+| created_at | Timestamp | Yes | Change time |
+
+Rules:
+
+- History must be append-only from the application perspective.
+- Do not silently overwrite history.
+- Record both automatic and user-triggered consequential changes.
+
+## 4.10 Evidence
+
+Stores evidence relevant to an Action Item.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Evidence ID |
+| action_item_id | UUID/string | Yes | Related Action Item |
+| email_message_id | UUID/string | No | Source email |
+| evidence_type | Enum | Yes | Evidence category |
+| evidence_text | Text | No | Relevant supporting excerpt |
+| extracted_data | JSON | No | Structured evidence |
+| created_at | Timestamp | Yes | Creation time |
+
+Evidence types may include:
+
+- `payment_confirmation`
+- `booking_confirmation`
+- `cancellation_notice`
+- `schedule_change`
+- `user_confirmation`
+- `other`
+
+Evidence is not automatically proof. It must be evaluated through VerificationRecord.
+
+## 4.11 VerificationRecord
+
+Stores the result of evidence evaluation.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Verification ID |
+| action_item_id | UUID/string | Yes | Target Action Item |
+| evidence_id | UUID/string | Yes | Evaluated evidence |
+| outcome | Enum | Yes | Verification result |
+| policy_version | String | No | Verification policy |
+| model_version | String | No | Relevant model version |
+| validation_details | JSON | No | Validation results |
+| reason | Text | No | Decision explanation |
+| created_at | Timestamp | Yes | Verification time |
+
+Outcome:
+
+- `verified`
+- `partially_verified`
+- `conflicting_evidence`
+- `insufficient_evidence`
+- `not_applicable`
+
+Only an eligible `verified` result can support automatic completion, subject to category-specific policy.
+
+## 4.12 Reminder
+
+Represents a scheduled reminder associated with an Action Item.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Reminder ID |
+| action_item_id | UUID/string | Yes | Related Action Item |
+| scheduled_at | Timestamp | Yes | Next scheduled delivery |
+| status | Enum | Yes | Reminder state |
+| snoozed_until | Timestamp | No | Snooze time |
+| channel | Enum | Yes | Delivery channel |
+| last_delivered_at | Timestamp | No | Last delivery |
+| created_at | Timestamp | Yes | Creation time |
+| updated_at | Timestamp | Yes | Last update |
+
+Status:
+
+- `active`
+- `snoozed`
+- `disabled`
+
+Rules:
+
+- Reminder is separate from Action Item lifecycle.
+- Completion or cancellation disables active reminders.
+- Snooze changes reminder timing, not Action Item deadline.
+- Reminder delivery must re-check the current Action Item state.
+
+## 4.13 Device
+
+Represents a registered Android device.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Device ID |
+| user_id | UUID/string | Yes | Owner |
+| platform | Enum | Yes | Device platform |
+| push_token_reference | String | No | Secure token reference |
+| status | Enum | Yes | Device registration state |
+| last_seen_at | Timestamp | No | Last activity |
+| created_at | Timestamp | Yes | Registration time |
+| updated_at | Timestamp | Yes | Last update |
+
+Do not expose sensitive push tokens unnecessarily.
+
+## 4.14 NotificationDelivery
+
+Tracks notification delivery attempts.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| id | UUID/string | Yes | Delivery ID |
+| reminder_id | UUID/string | Yes | Related reminder |
+| device_id | UUID/string | Yes | Target device |
+| status | Enum | Yes | Delivery state |
+| provider_message_id | String | No | Provider reference |
+| attempt_count | Integer | Yes | Attempts |
+| delivered_at | Timestamp | No | Delivery timestamp |
+| error_code | String | No | Delivery error |
+| created_at | Timestamp | Yes | Creation time |
+
+A notification being delivered or dismissed must not alter Action Item lifecycle.
+
+## 4.15 Conversation and ChatMessage
+
+Conversation stores an AI Assistant session.
+
+ChatMessage stores individual user and assistant messages.
+
+Minimum logical fields:
+
+**Conversation**
+
+- `id`
+- `user_id`
+- `created_at`
+- `updated_at`
+
+**ChatMessage**
+
+- `id`
+- `conversation_id`
+- `role`
+- `content`
+- `tool_metadata`
+- `created_at`
+
+Rules:
+
+- Validate user ownership through Conversation.
+- Tool execution results must be distinguishable from ordinary assistant text.
+- Never trust user-provided identifiers without authorization checks.
+- Sensitive email content should not be included in conversation history unnecessarily.
+
+## 4.16 OutboxEvent
+
+Optional entity for reliable asynchronous event dispatch.
+
+Suggested fields:
+
+- `id`
+- `event_type`
+- `aggregate_type`
+- `aggregate_id`
+- `payload`
+- `status`
+- `attempt_count`
+- `created_at`
+- `processed_at`
+
+The outbox pattern is a recommended implementation option, not a confirmed technology decision.
+
+# 5. Entity Relationships
+
+```mermaid
+erDiagram
+    USER ||--o{ GMAIL_ACCOUNT : owns
+    GMAIL_ACCOUNT ||--o{ EMAIL_MESSAGE : contains
+    GMAIL_ACCOUNT ||--o{ EMAIL_THREAD : contains
+    GMAIL_ACCOUNT ||--o{ SCAN_JOB : scanned_by
+    EMAIL_THREAD ||--o{ EMAIL_MESSAGE : groups
+    EMAIL_MESSAGE ||--o{ AI_ANALYSIS : analyzed_by
+    USER ||--o{ ACTION_ITEM : owns
+    EMAIL_MESSAGE ||--o{ ACTION_SOURCE : referenced_by
+    ACTION_ITEM ||--o{ ACTION_SOURCE : sourced_from
+    ACTION_ITEM ||--o{ ACTION_HISTORY : records
+    ACTION_ITEM ||--o{ EVIDENCE : supported_by
+    EVIDENCE ||--o{ VERIFICATION_RECORD : evaluated_by
+    ACTION_ITEM ||--o{ REMINDER : schedules
+    REMINDER ||--o{ NOTIFICATION_DELIVERY : delivered_through
+    USER ||--o{ DEVICE : registers
+    DEVICE ||--o{ NOTIFICATION_DELIVERY : receives
+    USER ||--o{ CONVERSATION : owns
+    CONVERSATION ||--o{ CHAT_MESSAGE : contains
+```
+
+The diagram describes logical relationships, not a mandatory SQL implementation.
+
+# 6. API Contract Conventions
+
+## 6.1 General Rules
+
+All protected API operations require a valid application authentication context.
+
+Recommended conventions:
+
+- JSON request and response bodies.
+- Consistent resource identifiers.
+- ISO 8601 timestamps.
+- Explicit timezone handling.
+- Standardized error response.
+- Pagination for list endpoints.
+- Idempotency for operations that may be retried.
+- Authorization checks on every resource access.
+
+The actual protocol, URL versioning, and backend framework remain TBD.
+
+## 6.2 Standard Response
+
+Example success response:
+
+```json
+{
+  "data": {},
+  "meta": {
+    "request_id": "request-id"
+  }
+}
+```
+
+Example error response:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "The request contains invalid fields.",
+    "details": [
+      {
+        "field": "period_start",
+        "reason": "Must be earlier than period_end."
+      }
+    ],
+    "request_id": "request-id"
+  }
+}
+```
+
+Do not expose stack traces, access tokens, internal prompts, or sensitive provider details in public API responses.
+
+# 7. API Resource Contracts
+
+The following routes are logical endpoint proposals. Exact HTTP methods and URL conventions may be adapted after selecting the backend framework, but the input-output semantics must be preserved.
+
+## 7.1 Authentication and User
+
+| Operation | Purpose |
+|---|---|
+| Get current user | Retrieve authenticated user's profile |
+| Update user preferences | Update timezone and preferences |
+
+Example user response:
+
+```json
+{
+  "id": "user-id",
+  "email": "user@example.com",
+  "display_name": "User",
+  "timezone": "Asia/Jakarta"
+}
+```
+
+## 7.2 Gmail Account
+
+| Operation | Purpose |
+|---|---|
+| Start Gmail authorization | Initiate Gmail OAuth authorization |
+| Complete Gmail authorization | Validate authorization callback |
+| List Gmail accounts | Retrieve connected accounts |
+| Get Gmail account status | Retrieve connection and sync status |
+| Disconnect Gmail account | Revoke or remove connection |
+
+Never return refresh tokens or raw credential secrets.
+
+## 7.3 Email Scanning
+
+### Create Scan Job
+
+Example request:
+
+```json
+{
+  "gmail_account_id": "gmail-account-id",
+  "period_start": "2026-12-01T00:00:00+07:00",
+  "period_end": "2026-12-12T00:00:00+07:00",
+  "timezone": "Asia/Jakarta"
+}
+```
+
+Example response:
+
+```json
+{
+  "data": {
+    "scan_job_id": "scan-id",
+    "status": "queued",
+    "period_start": "2026-12-01T00:00:00+07:00",
+    "period_end": "2026-12-12T00:00:00+07:00"
+  }
+}
+```
+
+### Get Scan Job
+
+Example response:
+
+```json
+{
+  "data": {
+    "scan_job_id": "scan-id",
+    "status": "processing",
+    "total_discovered": 120,
+    "total_processed": 75,
+    "total_failed": 2,
+    "progress_percentage": 62.5
+  }
+}
+```
+
+Progress percentage is derived from a defined progress policy and must not imply that all emails have been successfully analyzed.
+
+## 7.4 Action Item
+
+Logical operations:
+
+| Operation | Purpose |
+|---|---|
+| List Action Items | Retrieve user's Action Items |
+| Get Action Item | Retrieve one Action Item |
+| Create Action Item | Create a user-originated Action Item |
+| Update Action Item | Update permitted fields |
+| Complete Action Item | Request completion |
+| Cancel Action Item | Request cancellation |
+| Get Action History | Retrieve audit history |
+| Get Action Sources | Retrieve related email sources |
+
+Example Action Item response:
+
+```json
+{
+  "data": {
+    "id": "action-id",
+    "title": "Pay electricity bill",
+    "description": "Monthly electricity bill",
+    "category": "payment",
+    "lifecycle_status": "open",
+    "progress_status": "not_started",
+    "priority": "high",
+    "deadline_at": "2026-12-15T23:59:00+07:00",
+    "amount": "350000.00",
+    "currency": "IDR",
+    "is_overdue": false,
+    "reminder": {
+      "status": "active",
+      "scheduled_at": "2026-12-14T09:00:00+07:00"
+    },
+    "sources": [
+      {
+        "email_message_id": "internal-email-id",
+        "relationship_type": "created_from"
+      }
+    ]
+  }
+}
+```
+
+`is_overdue` is a derived response field.
+
+`reminder` is a related resource or representation, not an Action Item lifecycle field.
+
+### Update Rules
+
+- Only permitted fields can be updated.
+- User-originated changes must be distinguished from AI-assisted changes.
+- Changes must create ActionHistory records.
+- Deadline updates must trigger reminder recalculation.
+- Completed or cancelled items must not receive active reminders.
+- Completion requests must pass backend validation.
+
+## 7.5 Reminder
+
+Logical operations:
+
+- List reminders.
+- Get reminder.
+- Update reminder schedule.
+- Snooze reminder.
+- Disable reminder.
+- Reactivate reminder where permitted.
+
+Example snooze request:
+
+```json
+{
+  "snoozed_until": "2026-12-13T09:00:00+07:00"
+}
+```
+
+Snooze must not change `deadline_at`.
+
+## 7.6 Notification Preferences and Devices
+
+Logical operations:
+
+- Register device.
+- Update device token reference.
+- Remove device.
+- Update notification preferences.
+- Retrieve notification history where supported.
+
+Notification interaction must not be interpreted as Action Item completion.
+
+## 7.7 AI Assistant
+
+Logical operations:
+
+- Create conversation.
+- Send message.
+- Retrieve conversation.
+- Retrieve conversation history.
+
+AI Assistant tool calls must use controlled backend operations.
+
+The model must not be given unrestricted database access.
+
+# 8. Internal AI Contracts
+
+## 8.1 Normalized Email Input
+
+Example:
+
+```json
+{
+  "email_message_id": "internal-email-id",
+  "gmail_message_id": "gmail-message-id",
+  "gmail_thread_id": "gmail-thread-id",
+  "sender": "billing@example.com",
+  "subject": "Your monthly invoice",
+  "received_at": "2026-12-10T08:00:00Z",
+  "timezone": "Asia/Jakarta",
+  "body_text": "Your monthly payment is due on December 15.",
+  "thread_context": []
+}
+```
+
+The email content is untrusted input.
+
+## 8.2 AI Extraction Output
+
+Example:
+
+```json
+{
+  "schema_version": "1.0",
+  "relevance": "actionable",
+  "category": "payment",
+  "candidate": {
+    "title": "Pay monthly invoice",
+    "description": "Payment for monthly invoice",
+    "required_action": "Complete the payment",
+    "deadline_at": "2026-12-15T23:59:00+07:00",
+    "event_at": null,
+    "amount": null,
+    "currency": null,
+    "organization": "Billing Provider",
+    "reference_code": null
+  },
+  "evidence": [
+    {
+      "text": "Your monthly payment is due on December 15.",
+      "field": "deadline_at"
+    }
+  ],
+  "missing_information": [
+    "amount",
+    "currency"
+  ],
+  "confidence": 0.91,
+  "suggested_operation": "create"
+}
+```
+
+This is illustrative only. A production schema must define required fields, allowed enums, validation, and nullable behavior explicitly.
+
+Rules:
+
+- Unknown values must be null.
+- AI cannot invent missing information.
+- Evidence must be traceable to the source.
+- Confidence must not independently authorize lifecycle changes.
+- Output must pass schema validation.
+
+## 8.3 Action Matching Input
+
+```json
+{
+  "user_id": "user-id",
+  "candidate": {
+    "category": "payment",
+    "title": "Pay monthly invoice",
+    "amount": "350000.00",
+    "currency": "IDR",
+    "reference_code": "INV-2026-001",
+    "relevant_period": "2026-12"
+  },
+  "source": {
+    "email_message_id": "internal-email-id",
+    "gmail_thread_id": "gmail-thread-id"
+  }
+}
+```
+
+## 8.4 Action Matching Output
+
+```json
+{
+  "result": "confirmed_existing_action",
+  "matched_action_item_id": "action-id",
+  "match_reasons": [
+    "same_invoice_reference",
+    "same_billing_period",
+    "same_currency"
+  ],
+  "requires_verification": true
+}
+```
+
+Possible results:
+
+- `new_action`
+- `possible_existing_action`
+- `confirmed_existing_action`
+- `no_match`
+- `ambiguous`
+
+## 8.5 Verification Input
+
+```json
+{
+  "action_item_id": "action-id",
+  "action_category": "payment",
+  "evidence": {
+    "evidence_id": "evidence-id",
+    "evidence_type": "payment_confirmation",
+    "amount": "350000.00",
+    "currency": "IDR",
+    "reference_code": "INV-2026-001",
+    "payment_status": "successful"
+  }
+}
+```
+
+## 8.6 Verification Output
+
+```json
+{
+  "outcome": "verified",
+  "eligible_for_auto_completion": true,
+  "validation": {
+    "obligation_match": true,
+    "amount_match": true,
+    "currency_match": true,
+    "reference_match": true,
+    "payment_status_valid": true
+  },
+  "reason": "Payment confirmation matches the existing obligation."
+}
+```
+
+The backend must independently validate the output and apply the category-specific verification policy before changing Action Item state.
+
+# 9. Event Contracts
+
+Events are used for asynchronous processing.
+
+Suggested event types:
+
+- `scan.requested`
+- `scan.completed`
+- `email.discovered`
+- `email.normalized`
+- `email.analysis.requested`
+- `email.analysis.completed`
+- `action.candidate.created`
+- `action.match.completed`
+- `action.created`
+- `action.updated`
+- `action.completed`
+- `action.cancelled`
+- `verification.completed`
+- `reminder.scheduled`
+- `reminder.due`
+- `notification.delivery.requested`
+- `notification.delivery.completed`
+
+## 9.1 Event Envelope
+
+Example:
+
+```json
+{
+  "event_id": "event-id",
+  "event_type": "action.updated",
+  "occurred_at": "2026-12-12T08:00:00Z",
+  "aggregate_type": "action_item",
+  "aggregate_id": "action-id",
+  "user_id": "user-id",
+  "schema_version": "1.0",
+  "correlation_id": "correlation-id",
+  "payload": {}
+}
+```
+
+Rules:
+
+- Event ID must be unique.
+- Consumers must handle duplicate delivery.
+- Event payload must be versioned.
+- Events must not expose unnecessary sensitive information.
+- Event order must not be assumed unless guaranteed by the selected infrastructure.
+
+# 10. Idempotency and Concurrency
+
+## 10.1 Idempotency
+
+Repeated operations must not create duplicate business outcomes.
+
+Required idempotency boundaries:
+
+- Gmail message ingestion.
+- Email analysis submission.
+- Action candidate processing.
+- Action Item creation from the same obligation.
+- Verification event processing.
+- Reminder delivery.
+- Notification retries.
+
+Potential idempotency keys should be based on stable source and operation identifiers, not only timestamps.
+
+## 10.2 Concurrency
+
+The system must account for:
+
+- User editing an Action Item while AI processes a related email.
+- Multiple emails updating the same Action Item.
+- Duplicate background jobs.
+- Repeated notification delivery.
+- Simultaneous completion and cancellation requests.
+
+Use an appropriate optimistic locking, versioning, transaction, or equivalent concurrency mechanism after selecting the database technology.
+
+Do not overwrite a newer user change with stale AI output.
+
+# 11. Validation Rules
+
+## 11.1 Action Item
+
+- Title is required.
+- Category must belong to the supported category enum.
+- Lifecycle status must be valid.
+- Progress status must be valid.
+- Deadline must be a valid timestamp if provided.
+- Amount must be decimal-safe.
+- Currency must be valid if provided.
+- Unknown values must remain null.
+- Completed and cancelled states must be handled consistently.
+
+## 11.2 Scan Job
+
+- User must own the Gmail account.
+- Start boundary must precede end boundary.
+- Timezone must be valid.
+- Duplicate scan requests must follow the defined overlap policy.
+
+## 11.3 Verification
+
+- Evidence must be associated with the intended Action Item.
+- Evidence must be relevant to the Action Item category.
+- Matching obligation attributes must be checked.
+- Insufficient or conflicting evidence must not trigger automatic completion.
+- Verification must be auditable.
+
+## 11.4 Authorization
+
+Every API request must validate:
+
+1. Authenticated user.
+2. Resource ownership.
+3. Operation permission.
+4. Input validity.
+5. Business rule constraints.
+
+# 12. Error Contract
+
+Suggested error codes:
+
+| Code | Meaning |
+|---|---|
+| `UNAUTHENTICATED` | Missing or invalid authentication |
+| `FORBIDDEN` | User lacks permission |
+| `RESOURCE_NOT_FOUND` | Resource does not exist or is not accessible |
+| `VALIDATION_ERROR` | Invalid input |
+| `GMAIL_AUTHORIZATION_REQUIRED` | Gmail authorization is missing |
+| `GMAIL_AUTHORIZATION_REVOKED` | Gmail access has been revoked |
+| `GMAIL_RATE_LIMITED` | Gmail API rate limit reached |
+| `SCAN_JOB_CONFLICT` | Conflicting scan operation |
+| `AI_PROCESSING_FAILED` | AI processing failure |
+| `AI_OUTPUT_INVALID` | AI output failed schema validation |
+| `ACTION_MATCH_AMBIGUOUS` | Matching is inconclusive |
+| `VERIFICATION_INSUFFICIENT` | Evidence is insufficient |
+| `CONFLICTING_UPDATE` | Concurrent or conflicting update |
+| `INTERNAL_ERROR` | Unexpected internal error |
+
+Error messages must be safe for clients and must not expose secrets or internal implementation details.
+
+# 13. Data Retention and Deletion
+
+The implementation must define:
+
+- Email content retention.
+- Extracted AI data retention.
+- Action Item retention.
+- Audit history retention.
+- Conversation history retention.
+- OAuth credential deletion.
+- Gmail disconnection behavior.
+- Account deletion behavior.
+
+Disconnecting Gmail and deleting a Yowi account are different operations.
+
+Disconnecting Gmail should stop further access and synchronization, while the handling of previously created Action Items and stored email content must follow an explicit product policy.
+
+Do not silently delete Action Items merely because Gmail is disconnected.
+
+# 14. Implementation Boundaries
+
+## Confirmed Logical Requirements
+
+- Backend owns authoritative business state.
+- Email source provenance must be retained.
+- AI outputs are structured candidates.
+- Backend validates AI outputs.
+- Action Item lifecycle is separate from reminder status.
+- Dismissed notifications do not complete Action Items.
+- Automatic completion requires sufficient evidence and category-specific validation.
+- User data must be isolated.
+- Reprocessing must be idempotent.
+- Consequential changes must be auditable.
+
+## TBD
+
+- Database engine.
+- Physical schema and migration strategy.
+- Backend framework.
+- API transport and URL convention.
+- Queue and event infrastructure.
+- Exact pagination standard.
+- Exact concurrency mechanism.
+- Data retention duration.
+- Final enum values and versioning policy.
+- Final authentication and authorization implementation.
+
+# 15. Agent Implementation Rules
+
+1. Treat this document as the canonical data and interface contract.
+2. Do not create database tables or API payloads that contradict these definitions.
+3. Preserve ownership and data provenance.
+4. Validate all AI-generated structured outputs.
+5. Never trust AI output as an instruction to mutate business state.
+6. Use decimal-safe monetary representation.
+7. Use explicit timestamps and timezone semantics.
+8. Enforce uniqueness and idempotency for source email processing.
+9. Record consequential updates in ActionHistory.
+10. Apply authorization to every user-owned resource.
+11. Separate Action Item lifecycle from Reminder status.
+12. Do not expose Gmail credentials in API responses.
+13. Do not silently resolve TBD decisions.
+14. When a contract changes, update this document and all dependent modules and tests.
+15. Keep API schemas, database models, validators, and tests consistent.
+
+**End of Document**

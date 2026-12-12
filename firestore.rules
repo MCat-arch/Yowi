@@ -1,0 +1,442 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-\\.@]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || isValidTimestamp(data[field]);
+    }
+
+    // --- Entity Validators ---
+    function isValidUserProfile(data) {
+      return data.googleSubjectId is string && data.googleSubjectId.size() >= 1 && data.googleSubjectId.size() <= 256 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 320 &&
+             isOptionalString(data, 'displayName', 1, 120) &&
+             data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64 &&
+             data.status in ['active', 'disabled', 'deletion_pending', 'deleted'] &&
+             (!( 'quietHoursStart' in data) || (data.quietHoursStart is int && data.quietHoursStart >= 0 && data.quietHoursStart <= 23)) &&
+             (!( 'quietHoursEnd' in data) || (data.quietHoursEnd is int && data.quietHoursEnd >= 0 && data.quietHoursEnd <= 23)) &&
+             data.notificationsEnabled is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGmailAccount(data) {
+      return data.googleAccountSubject is string && data.googleAccountSubject.size() >= 1 && data.googleAccountSubject.size() <= 256 &&
+             data.emailAddress is string && data.emailAddress.size() >= 3 && data.emailAddress.size() <= 320 &&
+             data.connectionStatus in ['connected', 'disconnected', 'authorization_required', 'expired', 'revoked', 'error'] &&
+             data.grantedScopes is list && data.grantedScopes.size() <= 10 &&
+             (data.grantedScopes.size() == 0 || data.grantedScopes[0] is string) &&
+             isOptionalString(data, 'historyId', 1, 128) &&
+             isOptionalTimestamp(data, 'lastSyncedAt') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidScanJob(data) {
+      return data.gmailAccountId is string && data.gmailAccountId.size() >= 1 && data.gmailAccountId.size() <= 128 &&
+             data.scanType in ['initial_scan', 'incremental_sync', 'manual_rescan'] &&
+             data.periodStartIso is string && data.periodStartIso.size() >= 10 && data.periodStartIso.size() <= 40 &&
+             data.periodEndIso is string && data.periodEndIso.size() >= 10 && data.periodEndIso.size() <= 40 &&
+             data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64 &&
+             data.status in ['queued', 'running', 'completed', 'partially_completed', 'failed', 'cancelled'] &&
+             data.totalDiscovered is int && data.totalDiscovered >= 0 &&
+             data.totalProcessed is int && data.totalProcessed >= 0 &&
+             data.totalFailed is int && data.totalFailed >= 0 &&
+             data.actionableCount is int && data.actionableCount >= 0 &&
+             isOptionalString(data, 'errorSummary', 1, 500) &&
+             isOptionalTimestamp(data, 'startedAt') &&
+             isOptionalTimestamp(data, 'completedAt') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEmailMessage(data) {
+      return data.gmailAccountId is string && data.gmailAccountId.size() >= 1 && data.gmailAccountId.size() <= 128 &&
+             data.gmailMessageId is string && data.gmailMessageId.size() >= 1 && data.gmailMessageId.size() <= 128 &&
+             data.gmailThreadId is string && data.gmailThreadId.size() >= 1 && data.gmailThreadId.size() <= 128 &&
+             isOptionalString(data, 'senderName', 1, 200) &&
+             isOptionalString(data, 'senderEmail', 1, 320) &&
+             isOptionalString(data, 'subject', 1, 500) &&
+             data.receivedAtIso is string && data.receivedAtIso.size() >= 10 && data.receivedAtIso.size() <= 40 &&
+             data.receivedEpochMs is int && data.receivedEpochMs >= 0 &&
+             data.labels is list && data.labels.size() <= 20 &&
+             (data.labels.size() == 0 || data.labels[0] is string) &&
+             isOptionalString(data, 'snippet', 1, 600) &&
+             data.processingStatus in ['discovered', 'retrieved', 'queued', 'processing', 'processed', 'failed', 'skipped', 'ignored'] &&
+             (!('aiRelevance' in data) || data.aiRelevance in ['actionable', 'informational', 'irrelevant', 'uncertain']) &&
+             isOptionalString(data, 'aiCategory', 1, 40) &&
+             isOptionalString(data, 'aiSchemaVersion', 1, 40) &&
+             isOptionalString(data, 'aiModelName', 1, 64) &&
+             isOptionalString(data, 'aiPromptVersion', 1, 40) &&
+             (!('aiConfidence' in data) || ((data.aiConfidence is number) && data.aiConfidence >= 0 && data.aiConfidence <= 1)) &&
+             isOptionalString(data, 'errorCode', 1, 64) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidActionItem(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             isOptionalString(data, 'description', 1, 2000) &&
+             data.category in ['event', 'deadline', 'payment', 'subscription', 'booking', 'request', 'general_information'] &&
+             data.lifecycleStatus in ['open', 'completed', 'cancelled'] &&
+             data.progressStatus in ['not_started', 'in_progress'] &&
+             data.priority in ['low', 'medium', 'high', 'urgent'] &&
+             isOptionalString(data, 'requiredAction', 1, 500) &&
+             isOptionalString(data, 'deadlineDate', 4, 20) &&
+             isOptionalString(data, 'deadlineTime', 4, 20) &&
+             isOptionalString(data, 'deadlineTimezone', 1, 64) &&
+             (!('deadlineEpochMs' in data) || data.deadlineEpochMs == null || (data.deadlineEpochMs is int && data.deadlineEpochMs >= 0)) &&
+             isOptionalString(data, 'eventDate', 4, 20) &&
+             isOptionalString(data, 'eventTime', 4, 20) &&
+             isOptionalString(data, 'eventTimezone', 1, 64) &&
+             isOptionalString(data, 'location', 1, 300) &&
+             (!('amount' in data) || data.amount == null || (data.amount is string && data.amount.size() <= 32 && data.amount.matches('^[0-9]+(\\.[0-9]{1,4})?$'))) &&
+             (!('currency' in data) || data.currency == null || (data.currency is string && data.currency.size() == 3)) &&
+             isOptionalString(data, 'organization', 1, 200) &&
+             isOptionalString(data, 'referenceCode', 1, 128) &&
+             isOptionalString(data, 'billingPeriod', 1, 40) &&
+             data.origin in ['email', 'user'] &&
+             data.createdBy in ['ai', 'user', 'system'] &&
+             data.userEditedFields is list && data.userEditedFields.size() <= 20 &&
+             (data.userEditedFields.size() == 0 || data.userEditedFields[0] is string) &&
+             data.version is int && data.version >= 1 &&
+             isOptionalTimestamp(data, 'completedAt') &&
+             isOptionalTimestamp(data, 'cancelledAt') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidActionSource(data) {
+      return data.actionItemId is string && data.actionItemId.size() >= 1 && data.actionItemId.size() <= 128 &&
+             data.emailMessageId is string && data.emailMessageId.size() >= 1 && data.emailMessageId.size() <= 128 &&
+             data.gmailMessageId is string && data.gmailMessageId.size() >= 1 && data.gmailMessageId.size() <= 128 &&
+             data.gmailThreadId is string && data.gmailThreadId.size() >= 1 && data.gmailThreadId.size() <= 128 &&
+             isOptionalString(data, 'senderDisplay', 1, 200) &&
+             isOptionalString(data, 'subject', 1, 500) &&
+             data.receivedAtIso is string && data.receivedAtIso.size() >= 10 && data.receivedAtIso.size() <= 40 &&
+             data.relationshipType in ['origin', 'update', 'completion_evidence', 'cancellation_evidence', 'supporting_context'] &&
+             isOptionalString(data, 'evidenceSummary', 1, 600) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidEvidence(data) {
+      return data.actionItemId is string && data.actionItemId.size() >= 1 && data.actionItemId.size() <= 128 &&
+             isOptionalString(data, 'emailMessageId', 1, 128) &&
+             data.evidenceType in ['date_extraction', 'time_extraction', 'amount_extraction', 'deadline_extraction', 'schedule_change', 'cancellation', 'payment_pending', 'payment_initiated', 'payment_confirmation', 'booking_confirmation', 'submission_confirmation', 'user_confirmation', 'other'] &&
+             data.targetField is string && data.targetField.size() >= 1 && data.targetField.size() <= 64 &&
+             data.excerpt is string && data.excerpt.size() >= 1 && data.excerpt.size() <= 600 &&
+             data.interpretation is string && data.interpretation.size() >= 1 && data.interpretation.size() <= 600 &&
+             data.confidence is number && data.confidence >= 0 && data.confidence <= 1 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidVerificationRecord(data) {
+      return data.actionItemId is string && data.actionItemId.size() >= 1 && data.actionItemId.size() <= 128 &&
+             data.evidenceId is string && data.evidenceId.size() >= 1 && data.evidenceId.size() <= 128 &&
+             data.outcome in ['verified', 'partially_verified', 'conflicting_evidence', 'insufficient_evidence', 'not_applicable'] &&
+             data.policyVersion is string && data.policyVersion.size() >= 1 && data.policyVersion.size() <= 64 &&
+             isOptionalString(data, 'modelVersion', 1, 64) &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 600 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidActionHistory(data) {
+      return data.actionItemId is string && data.actionItemId.size() >= 1 && data.actionItemId.size() <= 128 &&
+             data.actorType in ['user', 'ai', 'system'] &&
+             data.eventType in ['action_created', 'action_updated', 'manual_completion', 'automatic_completion', 'action_cancelled', 'action_reopened', 'reminder_updated', 'verification_rejected', 'conflict_detected'] &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+             (!('previousValues' in data) || data.previousValues is map) &&
+             (!('newValues' in data) || data.newValues is map) &&
+             isOptionalString(data, 'sourceEmailId', 1, 128) &&
+             isOptionalString(data, 'verificationRecordId', 1, 128) &&
+             isOptionalString(data, 'policyVersion', 1, 64) &&
+             isOptionalString(data, 'modelVersion', 1, 64) &&
+             isOptionalString(data, 'reason', 1, 600) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidReminder(data) {
+      return data.actionItemId is string && data.actionItemId.size() >= 1 && data.actionItemId.size() <= 128 &&
+             data.actionTitle is string && data.actionTitle.size() >= 1 && data.actionTitle.size() <= 200 &&
+             data.scheduledAtIso is string && data.scheduledAtIso.size() >= 10 && data.scheduledAtIso.size() <= 40 &&
+             data.scheduledEpochMs is int && data.scheduledEpochMs > 0 &&
+             data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64 &&
+             data.status in ['active', 'snoozed', 'disabled'] &&
+             isOptionalString(data, 'snoozedUntilIso', 10, 40) &&
+             data.channel in ['android_local_notification', 'push'] &&
+             isOptionalTimestamp(data, 'lastDeliveredAt') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNotificationDelivery(data) {
+      return data.reminderId is string && data.reminderId.size() >= 1 && data.reminderId.size() <= 128 &&
+             data.actionItemId is string && data.actionItemId.size() >= 1 && data.actionItemId.size() <= 128 &&
+             data.actionTitle is string && data.actionTitle.size() >= 1 && data.actionTitle.size() <= 200 &&
+             data.status in ['pending', 'delivered', 'dismissed', 'opened', 'failed'] &&
+             data.attemptCount is int && data.attemptCount >= 1 &&
+             isOptionalString(data, 'errorCode', 1, 64) &&
+             isOptionalTimestamp(data, 'deliveredAt') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidConversation(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return data.role in ['user', 'assistant', 'tool'] &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 4000 &&
+             isOptionalString(data, 'proposedActionType', 1, 40) &&
+             isOptionalString(data, 'targetActionItemId', 1, 128) &&
+             data.proposalApplied is bool &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['googleSubjectId', 'email', 'timezone', 'status', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['googleSubjectId', 'email', 'displayName', 'timezone', 'status', 'quietHoursStart', 'quietHoursEnd', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().googleSubjectId == existing().googleSubjectId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'timezone', 'status', 'quietHoursStart', 'quietHoursEnd', 'notificationsEnabled', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /gmailAccounts/{accountId} {
+        allow get: if isOwner(userId) && isValidId(accountId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(accountId) &&
+                         incoming().keys().hasAll(['googleAccountSubject', 'emailAddress', 'connectionStatus', 'grantedScopes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['googleAccountSubject', 'emailAddress', 'connectionStatus', 'grantedScopes', 'historyId', 'lastSyncedAt', 'createdAt', 'updatedAt']) &&
+                         isValidGmailAccount(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(accountId) &&
+                         isValidGmailAccount(incoming()) &&
+                         incoming().googleAccountSubject == existing().googleAccountSubject &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['emailAddress', 'connectionStatus', 'grantedScopes', 'historyId', 'lastSyncedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(accountId);
+      }
+
+      match /scanJobs/{jobId} {
+        allow get: if isOwner(userId) && isValidId(jobId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(jobId) &&
+                         incoming().keys().hasAll(['gmailAccountId', 'scanType', 'periodStartIso', 'periodEndIso', 'timezone', 'status', 'totalDiscovered', 'totalProcessed', 'totalFailed', 'actionableCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['gmailAccountId', 'scanType', 'periodStartIso', 'periodEndIso', 'timezone', 'status', 'totalDiscovered', 'totalProcessed', 'totalFailed', 'actionableCount', 'errorSummary', 'startedAt', 'completedAt', 'createdAt', 'updatedAt']) &&
+                         isValidScanJob(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(jobId) &&
+                         isValidScanJob(incoming()) &&
+                         incoming().gmailAccountId == existing().gmailAccountId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'totalDiscovered', 'totalProcessed', 'totalFailed', 'actionableCount', 'errorSummary', 'startedAt', 'completedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(jobId);
+      }
+
+      match /emailMessages/{messageDocId} {
+        allow get: if isOwner(userId) && isValidId(messageDocId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(messageDocId) &&
+                         incoming().keys().hasAll(['gmailAccountId', 'gmailMessageId', 'gmailThreadId', 'receivedAtIso', 'receivedEpochMs', 'labels', 'processingStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['gmailAccountId', 'gmailMessageId', 'gmailThreadId', 'senderName', 'senderEmail', 'subject', 'receivedAtIso', 'receivedEpochMs', 'labels', 'snippet', 'processingStatus', 'aiRelevance', 'aiCategory', 'aiSchemaVersion', 'aiModelName', 'aiPromptVersion', 'aiConfidence', 'errorCode', 'createdAt', 'updatedAt']) &&
+                         isValidEmailMessage(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(messageDocId) &&
+                         isValidEmailMessage(incoming()) &&
+                         incoming().gmailAccountId == existing().gmailAccountId &&
+                         incoming().gmailMessageId == existing().gmailMessageId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['processingStatus', 'aiRelevance', 'aiCategory', 'aiSchemaVersion', 'aiModelName', 'aiPromptVersion', 'aiConfidence', 'errorCode', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(messageDocId);
+      }
+
+      match /actionItems/{actionId} {
+        allow get: if isOwner(userId) && isValidId(actionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(actionId) &&
+                         incoming().keys().hasAll(['title', 'category', 'lifecycleStatus', 'progressStatus', 'priority', 'origin', 'createdBy', 'userEditedFields', 'version', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'description', 'category', 'lifecycleStatus', 'progressStatus', 'priority', 'requiredAction', 'deadlineDate', 'deadlineTime', 'deadlineTimezone', 'deadlineEpochMs', 'eventDate', 'eventTime', 'eventTimezone', 'location', 'amount', 'currency', 'organization', 'referenceCode', 'billingPeriod', 'origin', 'createdBy', 'userEditedFields', 'version', 'completedAt', 'cancelledAt', 'createdAt', 'updatedAt']) &&
+                         isValidActionItem(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(actionId) &&
+                         isValidActionItem(incoming()) &&
+                         incoming().origin == existing().origin &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().version == existing().version + 1 &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'lifecycleStatus', 'progressStatus', 'priority', 'requiredAction', 'deadlineDate', 'deadlineTime', 'deadlineTimezone', 'deadlineEpochMs', 'eventDate', 'eventTime', 'eventTimezone', 'location', 'amount', 'currency', 'organization', 'referenceCode', 'billingPeriod', 'userEditedFields', 'version', 'completedAt', 'cancelledAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(actionId);
+      }
+
+      match /actionSources/{sourceId} {
+        allow get: if isOwner(userId) && isValidId(sourceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(sourceId) &&
+                         incoming().keys().hasAll(['actionItemId', 'emailMessageId', 'gmailMessageId', 'gmailThreadId', 'receivedAtIso', 'relationshipType', 'createdAt']) &&
+                         incoming().keys().hasOnly(['actionItemId', 'emailMessageId', 'gmailMessageId', 'gmailThreadId', 'senderDisplay', 'subject', 'receivedAtIso', 'relationshipType', 'evidenceSummary', 'createdAt']) &&
+                         isValidActionSource(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(sourceId);
+      }
+
+      match /evidence/{evidenceId} {
+        allow get: if isOwner(userId) && isValidId(evidenceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(evidenceId) &&
+                         incoming().keys().hasAll(['actionItemId', 'evidenceType', 'targetField', 'excerpt', 'interpretation', 'confidence', 'createdAt']) &&
+                         incoming().keys().hasOnly(['actionItemId', 'emailMessageId', 'evidenceType', 'targetField', 'excerpt', 'interpretation', 'confidence', 'createdAt']) &&
+                         isValidEvidence(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(evidenceId);
+      }
+
+      match /verificationRecords/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(recordId) &&
+                         incoming().keys().hasAll(['actionItemId', 'evidenceId', 'outcome', 'policyVersion', 'reason', 'createdAt']) &&
+                         incoming().keys().hasOnly(['actionItemId', 'evidenceId', 'outcome', 'policyVersion', 'modelVersion', 'reason', 'createdAt']) &&
+                         isValidVerificationRecord(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      match /actionHistory/{historyId} {
+        allow get: if isOwner(userId) && isValidId(historyId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(historyId) &&
+                         incoming().keys().hasAll(['actionItemId', 'actorType', 'eventType', 'summary', 'createdAt']) &&
+                         incoming().keys().hasOnly(['actionItemId', 'actorType', 'eventType', 'summary', 'previousValues', 'newValues', 'sourceEmailId', 'verificationRecordId', 'policyVersion', 'modelVersion', 'reason', 'createdAt']) &&
+                         isValidActionHistory(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(historyId);
+      }
+
+      match /reminders/{reminderId} {
+        allow get: if isOwner(userId) && isValidId(reminderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(reminderId) &&
+                         incoming().keys().hasAll(['actionItemId', 'actionTitle', 'scheduledAtIso', 'scheduledEpochMs', 'timezone', 'status', 'channel', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['actionItemId', 'actionTitle', 'scheduledAtIso', 'scheduledEpochMs', 'timezone', 'status', 'snoozedUntilIso', 'channel', 'lastDeliveredAt', 'createdAt', 'updatedAt']) &&
+                         isValidReminder(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(reminderId) &&
+                         isValidReminder(incoming()) &&
+                         incoming().actionItemId == existing().actionItemId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['actionTitle', 'scheduledAtIso', 'scheduledEpochMs', 'timezone', 'status', 'snoozedUntilIso', 'channel', 'lastDeliveredAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(reminderId);
+      }
+
+      match /notificationDeliveries/{deliveryId} {
+        allow get: if isOwner(userId) && isValidId(deliveryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(deliveryId) &&
+                         incoming().keys().hasAll(['reminderId', 'actionItemId', 'actionTitle', 'status', 'attemptCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['reminderId', 'actionItemId', 'actionTitle', 'status', 'attemptCount', 'errorCode', 'deliveredAt', 'createdAt', 'updatedAt']) &&
+                         isValidNotificationDelivery(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(deliveryId) &&
+                         isValidNotificationDelivery(incoming()) &&
+                         incoming().reminderId == existing().reminderId &&
+                         incoming().actionItemId == existing().actionItemId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attemptCount', 'errorCode', 'deliveredAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(deliveryId);
+      }
+
+      match /conversations/{conversationId} {
+        allow get: if isOwner(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         incoming().keys().hasAll(['title', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'createdAt', 'updatedAt']) &&
+                         isValidConversation(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         isValidConversation(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(conversationId);
+
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(conversationId);
+          allow create: if isOwner(userId) &&
+                           isValidId(conversationId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll(['role', 'content', 'proposalApplied', 'createdAt']) &&
+                           incoming().keys().hasOnly(['role', 'content', 'proposedActionType', 'targetActionItemId', 'proposalApplied', 'createdAt']) &&
+                           isValidChatMessage(incoming());
+          allow update: if isOwner(userId) &&
+                           isValidId(conversationId) &&
+                           isValidId(messageId) &&
+                           isValidChatMessage(incoming()) &&
+                           incoming().role == existing().role &&
+                           incoming().content == existing().content &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['proposalApplied']);
+          allow delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+    }
+  }
+}

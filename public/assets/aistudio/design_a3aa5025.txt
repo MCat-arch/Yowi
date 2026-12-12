@@ -1,0 +1,544 @@
+# TASK: DESIGN YOWI ANDROID APPLICATION USING COOK SKILL
+
+You are tasked with designing and implementing the UI/UX of **Yowi**, an AI-powered intelligent notification center for Android.
+
+Your goal is to produce a polished, cohesive, modern, and production-quality mobile application interface by using the **Cook skill** as an iterative design automation workflow.
+
+Do not immediately start coding the UI. First, inspect the available skills, understand the Cook workflow, prepare the design brief, and then execute its iterative build-review-improve loop.
+
+---
+
+# 1. PROJECT CONTEXT
+
+Yowi is an AI-powered intelligent notification center that transforms notification and email overload into meaningful, manageable Action Items.
+
+The initial data source is Gmail.
+
+Yowi uses AI to identify important information from emails, extract actionable information, create or update Action Items, and help users track unfinished obligations until they are actually resolved.
+
+Core product positioning:
+
+**Yowi — AI-Powered Intelligent Notification Center**
+
+Tagline:
+
+**From notification overload to meaningful action.**
+
+The application is Android-first.
+
+The primary user experience should help users:
+
+1. Understand what needs their attention.
+2. See important and unfinished Action Items.
+3. Recognize upcoming deadlines and overdue obligations.
+4. Understand why an Action Item was created.
+5. Access the original email or supporting information.
+6. Track changes and completion status.
+7. Manage reminders.
+8. Interact with an AI Assistant to understand and manage their obligations.
+
+Important product principles:
+
+- Dismissing a notification does not mean completing an Action Item.
+- Action Items remain visible until completed or cancelled.
+- Every email-derived Action Item should have source provenance.
+- AI-generated changes must be reflected through validated application state.
+- The interface must distinguish actionable obligations from ordinary information.
+- The application must not feel like a generic reminder or to-do list application.
+
+Use the existing project documentation as the source of truth for product behavior:
+
+- `PRODUCT_CONTEXT.md`
+- `PRODUCT_REQUIREMENTS.md`
+- `SYSTEM_ARCHITECTURE_AND_AI_SPEC.md`
+- `DATABASE_AND_API_CONTRACTS.md`
+- `DATA_CONTRACTS.md`
+- `MODULE_FLOWS.md`
+
+If any document is missing, inspect the repository and use the available documents. Do not invent missing product requirements.
+
+# 2. COOK SKILL — DISCOVERY AND INSTALLATION
+
+Before designing anything:
+
+1. Inspect whether the Cook skill is already available in the agent environment.
+2. If unavailable, inspect the skill installation requirements.
+3. Install it using the documented installation procedure.
+
+The expected installation command is:
+
+`npx skills add leonxlnx/cook`
+
+Execute this command only if the skill is not already installed and the environment permits installation.
+
+4. Read the installed Cook skill instructions completely.
+5. Understand its required workflow, commands, configuration, iteration mechanism, judge/reviewer process, scoring mechanism, and stopping conditions.
+6. Follow the actual installed skill instructions instead of inventing a substitute workflow.
+
+Do not assume the skill's configuration or commands without inspecting its documentation.
+
+If installation fails, report the exact issue and do not pretend Cook is running.
+
+# 3. VISUAL REFERENCE — PRIMARY DESIGN DIRECTION
+
+Use the **single image attached to this task** as the primary visual reference and the foundation of Yowi's design identity.
+
+The attached image is the main visual direction, not merely an optional inspiration.
+
+Analyze the reference image and extract:
+
+- Primary and secondary colors.
+- Background and surface colors.
+- Typography characteristics.
+- Visual hierarchy.
+- Spacing and layout patterns.
+- Border and corner radius characteristics.
+- Component shapes.
+- Iconography.
+- Illustration or graphic style.
+- Overall mood and visual personality.
+
+Create a reusable design system inspired by the reference.
+
+Important:
+
+- Preserve the reference's recognizable visual identity.
+- Adapt it appropriately to Yowi's functionality.
+- Do not blindly copy layouts that do not fit Yowi.
+- Do not introduce an unrelated visual style.
+- Maintain visual consistency across all screens.
+- Avoid arbitrary color, font, and component decisions.
+- Do not create a completely different theme for individual screens.
+
+The result should feel like one coherent application.
+
+# 4. DESIGN RESEARCH — MOBBIN AND OTHER REFERENCES
+
+Use **Mobbin** as the primary reference source for mobile UI/UX patterns.
+
+Research relevant screens and flows from existing applications, especially:
+
+- Email management applications.
+- AI assistant applications.
+- Task and productivity applications.
+- Reminder applications.
+- Notification management applications.
+- Personal organization applications.
+- Dashboard and activity overview screens.
+
+Prioritize references for:
+
+1. Home/dashboard layout.
+2. Action Item list.
+3. Action Item detail.
+4. Email source detail or email context.
+5. AI Assistant conversation.
+6. Reminder management.
+7. Notification history.
+8. Gmail connection and onboarding.
+9. User settings.
+
+Research how established applications solve:
+
+- Information hierarchy.
+- Dense information presentation.
+- Status indicators.
+- Action prioritization.
+- Navigation.
+- Empty states.
+- Loading states.
+- Error states.
+- Interaction feedback.
+- Bottom navigation and screen transitions.
+
+Do not simply imitate screenshots.
+
+Extract useful interaction patterns and adapt them to Yowi's product requirements and primary visual reference.
+
+If Mobbin is inaccessible, use other legitimate mobile UI references and clearly document the alternative sources.
+
+Do not claim to have researched a screen if you could not access its reference.
+
+# 5. DESIGN OBJECTIVES
+
+The interface must satisfy the following objectives:
+
+## A. Clarity
+
+Users should immediately understand:
+
+- What needs attention.
+- What is overdue.
+- What is coming next.
+- What has been completed.
+- Why an item matters.
+
+## B. Action-oriented Experience
+
+Prioritize Action Items over raw email listings.
+
+Users should not need to inspect every email to understand what they need to do.
+
+## C. Information Traceability
+
+Users should be able to understand where an Action Item came from.
+
+Include an appropriate way to access:
+
+- Source email.
+- Sender.
+- Received date.
+- Relevant extracted information.
+- Supporting evidence, when available.
+
+## D. AI Transparency
+
+Clearly distinguish:
+
+- AI-generated suggestions.
+- System-validated updates.
+- User-confirmed changes.
+- Automatically verified completion.
+
+Avoid presenting an AI prediction as a confirmed fact.
+
+## E. Consistency
+
+All screens must use the same:
+
+- Color tokens.
+- Typography scale.
+- Spacing system.
+- Component styles.
+- Icon style.
+- Interaction conventions.
+
+## F. Mobile Usability
+
+Design specifically for Android mobile screens.
+
+Prioritize:
+
+- Readability.
+- Touch target sizes.
+- Scannability.
+- Clear navigation.
+- Appropriate information density.
+- Responsive layouts.
+- Accessible contrast.
+
+# 6. REQUIRED SCREENS
+
+Design the following screens as a coherent application experience.
+
+## 6.1 Onboarding
+
+Purpose:
+Introduce Yowi and explain its core value.
+
+Include:
+
+- Product introduction.
+- Main value proposition.
+- Clear onboarding progression.
+- Google sign-in entry point.
+
+## 6.2 Gmail Connection
+
+Purpose:
+Allow users to connect their Gmail account.
+
+Include:
+
+- Gmail connection explanation.
+- Permission and privacy context.
+- Connection state.
+- Authorization success and failure states.
+
+Do not imply that Google sign-in automatically grants Gmail access.
+
+## 6.3 Initial Email Scanning
+
+Purpose:
+Show the user that Yowi is processing emails.
+
+Include:
+
+- Selected scanning period.
+- Scanning progress.
+- Processing status.
+- Number of emails processed, where available.
+- Number of actionable items discovered, where available.
+- Appropriate loading and failure states.
+
+Do not invent progress data in a real implementation.
+
+## 6.4 Home Dashboard
+
+This is one of the most important screens.
+
+The dashboard should provide an immediate overview of the user's obligations.
+
+Consider sections such as:
+
+- Greeting and date context.
+- High-priority attention items.
+- Overdue items.
+- Upcoming deadlines.
+- Today's activities.
+- Recently updated Action Items.
+- Compact activity overview.
+
+Do not overload the dashboard with too many cards or unnecessary metrics.
+
+The most important information should receive the strongest visual hierarchy.
+
+## 6.5 Action Item List
+
+Purpose:
+Allow users to browse and manage their obligations.
+
+Include:
+
+- Search.
+- Category filters.
+- Lifecycle status filters.
+- Priority indicators.
+- Deadline information.
+- Clear visual status.
+- Useful sorting options.
+
+Distinguish open, completed, and cancelled items.
+
+Do not use notification dismissal as an Action Item status.
+
+## 6.6 Action Item Detail
+
+Purpose:
+Provide complete context for one obligation.
+
+Include:
+
+- Title and description.
+- Category and priority.
+- Deadline or event time.
+- Current lifecycle status.
+- Progress status.
+- Reminder information.
+- Original source email.
+- Relevant extracted evidence.
+- Action history where appropriate.
+- Available user actions.
+
+The interface should make it easy to understand why the Action Item exists.
+
+## 6.7 AI Assistant
+
+Purpose:
+Allow users to interact with Yowi using natural language.
+
+Include:
+
+- Conversation interface.
+- Contextual Action Item references.
+- Suggested questions or commands.
+- Clear presentation of proposed changes.
+- Appropriate confirmation and feedback states.
+
+The assistant should feel integrated into Yowi rather than like an unrelated generic chatbot.
+
+## 6.8 Reminder Management
+
+Include:
+
+- Scheduled reminders.
+- Snoozed reminders.
+- Disabled reminders.
+- Reminder schedule editing.
+- Clear distinction between snooze and deadline changes.
+
+## 6.9 Notification and Activity History
+
+Include:
+
+- Recent notifications.
+- Related Action Item.
+- Notification timestamps.
+- Relevant update events.
+- Clear distinction between notification dismissal and Action Item completion.
+
+## 6.10 Settings and Account
+
+Include:
+
+- User profile.
+- Connected Gmail account.
+- Gmail connection status.
+- Notification preferences.
+- Timezone preferences.
+- Privacy and account settings.
+
+# 7. DESIGN SYSTEM DELIVERABLES
+
+Before completing the screen implementation, establish a reusable design system.
+
+It should include:
+
+## Color Tokens
+
+- Primary.
+- Secondary.
+- Accent.
+- Background.
+- Surface.
+- Text primary.
+- Text secondary.
+- Border.
+- Success.
+- Warning.
+- Error.
+- Information.
+
+Use colors derived from the attached visual reference.
+
+## Typography
+
+Define:
+
+- Display.
+- Heading.
+- Subheading.
+- Body.
+- Caption.
+- Button text.
+- Metadata.
+
+## Components
+
+Create reusable components where appropriate:
+
+- Buttons.
+- Input fields.
+- Search bars.
+- Action Item cards.
+- Category labels.
+- Priority indicators.
+- Status indicators.
+- Reminder cards.
+- Navigation components.
+- Dialogs.
+- Bottom sheets.
+- Empty states.
+- Loading indicators.
+- Error states.
+
+Avoid unnecessary component duplication.
+
+# 8. COOK ITERATIVE DESIGN LOOP
+
+After preparing the design brief and research, use the actual Cook workflow.
+
+The loop should be:
+
+1. Build the current design iteration.
+2. Run or preview the implementation.
+3. Capture the relevant screens.
+4. Evaluate the result using the Cook judge/reviewer process.
+5. Identify the weakest design areas.
+6. Prioritize the most impactful improvement.
+7. Implement the improvement.
+8. Repeat the evaluation.
+
+The judge should evaluate:
+
+- Visual consistency with the reference image.
+- Design quality.
+- Information hierarchy.
+- Mobile usability.
+- Navigation and interaction quality.
+- Product identity.
+- Completeness of required screens.
+- Consistency with Yowi's product requirements.
+
+Do not optimize only for visual attractiveness.
+
+A beautiful screen that fails to communicate the user's obligations is not a successful Yowi design.
+
+Each iteration must focus on the most important weaknesses rather than randomly changing the interface.
+
+Maintain Cook's required design brief, iteration logs, evaluation scores, and progress artifacts.
+
+# 9. TIME AND ITERATION BUDGET
+
+Use the following initial execution constraints:
+
+- Target duration: 60 minutes.
+- Initial iteration budget: up to 5 rounds.
+- Prioritize the core experience over secondary screens.
+- Do not spend the entire budget polishing decorative elements.
+- Stop when the quality target is reached or the iteration budget is exhausted.
+
+If Cook supports configurable scoring targets, use:
+
+- Target overall score: 90/100.
+- No critical usability or functional issue.
+- No major inconsistency with the primary visual reference.
+
+Do not fabricate scores.
+
+If the target cannot be reached within the budget, report the remaining weaknesses honestly.
+
+# 10. IMPLEMENTATION CONSTRAINTS
+
+Before implementing:
+
+- Inspect the existing project structure.
+- Identify the existing framework and dependencies.
+- Preserve the existing application architecture.
+- Reuse established conventions where appropriate.
+- Do not replace existing infrastructure without a reason.
+
+The UI must be structured for future integration with the documented backend and API contracts.
+
+Use realistic sample data only when necessary for design previews.
+
+Clearly separate mock data from actual application data.
+
+Do not invent backend functionality.
+
+Do not implement fake Gmail authorization or fake AI verification as if they were real integrations.
+
+Interactive components should have meaningful behavior where feasible.
+
+# 11. FINAL DELIVERABLES
+
+At the end of the Cook workflow, provide:
+
+1. Final implemented UI.
+2. Design system and reusable components.
+3. Completed screen list.
+4. Navigation and interaction flow.
+5. Reference image analysis.
+6. Mobbin or alternative reference research summary.
+7. Cook iteration logs.
+8. Judge/reviewer evaluation results.
+9. Final quality score, if provided by Cook.
+10. Remaining issues and limitations.
+11. Files created or modified.
+12. Instructions for running and previewing the application.
+
+Also document important design decisions and explain how the final interface preserves the visual identity of the attached reference.
+
+# 12. EXECUTION RULES
+
+- Do not skip the Cook skill discovery and setup.
+- Do not skip visual reference analysis.
+- Do not skip mobile UI research.
+- Do not skip the judge/reviewer loop.
+- Do not claim a screen is implemented if it is only a mockup or screenshot.
+- Do not claim a feature is functional if it is only visually represented.
+- Do not silently change Yowi's product requirements.
+- Do not invent visual references or research results.
+- Prioritize coherent user experience over the number of screens.
+
+**Start by inspecting the project, discovering the Cook skill, and reading its instructions. Do not start implementing screens before the design brief and visual direction have been established.**

@@ -1,0 +1,1308 @@
+# Yowi — Data Contracts
+
+> **Document:** `DATA_CONTRACTS.md`  
+> **Product:** Yowi  
+> **Version:** 1.0  
+> **Status:** Initial Data Contract Baseline  
+> **Depends on:** `PRODUCT_CONTEXT.md`, `PRODUCT_REQUIREMENTS.md`  
+> **Purpose:** Mendefinisikan struktur data, format pertukaran data, aturan validasi, ownership, dan kontrak komunikasi antar-modul Yowi.
+
+---
+
+# 1. Purpose and Scope
+
+Dokumen ini menetapkan kontrak data yang harus dipatuhi oleh seluruh modul Yowi.
+
+Kontrak ini menjadi acuan untuk:
+
+1. Struktur data internal.
+2. Format request dan response antar-modul.
+3. Format input dan output AI.
+4. Hubungan antara email, Action Item, Evidence, dan Reminder.
+5. Status dan lifecycle data.
+6. Validasi data sebelum disimpan.
+7. Event yang digunakan untuk komunikasi asynchronous.
+8. Audit dan provenance.
+9. Aturan keamanan dan ownership.
+10. Konsistensi data ketika proses gagal atau diulang.
+
+Dokumen ini bersifat technology-agnostic.
+
+Backend framework, database engine, message broker, dan LLM provider belum ditetapkan. Kontrak berikut mendefinisikan perilaku dan bentuk data yang harus dipenuhi, bukan implementasi spesifik.
+
+## 1.1 Contract Principles
+
+| ID | Principle | Description |
+|---|---|---|
+| DC-P01 | Single Source of Truth | Backend menjadi otoritas data bisnis Yowi |
+| DC-P02 | Explicit Contracts | Setiap komunikasi antar-modul menggunakan kontrak terdefinisi |
+| DC-P03 | Strong Validation | Semua input eksternal dan output AI harus divalidasi |
+| DC-P04 | Data Provenance | Data penting harus memiliki sumber yang dapat ditelusuri |
+| DC-P05 | Ownership Isolation | Setiap data pengguna harus terisolasi |
+| DC-P06 | Idempotency | Pengulangan proses tidak boleh menghasilkan duplikasi yang tidak diinginkan |
+| DC-P07 | Immutable Audit | Perubahan penting harus memiliki riwayat |
+| DC-P08 | AI Is Untrusted | Output AI merupakan kandidat hasil, bukan perintah database |
+| DC-P09 | Explicit State | Status lifecycle, progress, dan reminder harus terpisah |
+| DC-P10 | Technology Independence | Kontrak tidak bergantung pada framework atau database tertentu |
+
+---
+
+# 2. Global Data Conventions
+
+## 2.1 Identifier Convention
+
+Semua entity internal menggunakan identifier unik yang tidak mengekspos identifier database secara langsung.
+
+Rekomendasi format:
+
+- UUID untuk entity internal.
+- String identifier dari Gmail tetap disimpan sebagai external identifier.
+- Identifier eksternal tidak boleh digunakan sebagai pengganti ownership validation.
+
+Contoh:
+
+| Field | Example | Description |
+|---|---|---|
+| `user_id` | UUID | Internal Yowi user |
+| `gmail_account_id` | UUID | Internal Gmail connection |
+| `email_message_id` | UUID | Internal email record |
+| `gmail_message_id` | `18f...` | Gmail external message ID |
+| `gmail_thread_id` | `18e...` | Gmail external thread ID |
+| `action_item_id` | UUID | Internal Action Item |
+| `evidence_id` | UUID | Internal evidence |
+| `reminder_id` | UUID | Internal reminder |
+| `scan_job_id` | UUID | Internal scan job |
+
+Internal IDs and Gmail IDs must never be treated as interchangeable.
+
+## 2.2 Timestamp Convention
+
+Semua timestamp yang merepresentasikan waktu absolut harus menggunakan ISO 8601 dengan timezone atau UTC.
+
+Contoh:
+
+```text
+2026-12-12T10:30:00Z
+2026-12-12T17:30:00+07:00
+```
+
+Aturan:
+
+1. Timestamp penyimpanan dan pertukaran antar-service direkomendasikan dalam UTC.
+2. Timezone lokal disimpan terpisah ketika diperlukan untuk interpretasi jadwal.
+3. Tanggal tanpa waktu direpresentasikan sebagai date, bukan timestamp buatan.
+4. Jangan mengasumsikan timezone apabila sumber tidak menyediakannya.
+5. Email received time menggunakan timestamp dari Gmail `internalDate` yang telah dinormalisasi.
+6. Event date dan deadline tidak boleh disamakan dengan email received time.
+
+## 2.3 Date and Time Types
+
+| Data | Contract type | Example |
+|---|---|---|
+| Tanggal kalender | `YYYY-MM-DD` | `2026-12-25` |
+| Waktu lokal | `HH:mm:ss` | `09:30:00` |
+| Timezone | IANA timezone | `Asia/Jakarta` |
+| Timestamp | ISO 8601 | `2026-12-25T02:30:00Z` |
+
+Gunakan IANA timezone identifier, bukan hanya singkatan seperti WIB atau EST.
+
+## 2.4 Monetary Values
+
+Nominal uang tidak boleh direpresentasikan menggunakan floating-point number sebagai format utama.
+
+Kontrak nominal:
+
+```json
+{
+  "amount": "150000.00",
+  "currency": "IDR"
+}
+```
+
+Aturan:
+
+- `amount` menggunakan decimal string.
+- `currency` menggunakan kode mata uang ISO 4217 jika diketahui.
+- Jika mata uang tidak diketahui, gunakan `null`.
+- Jangan mengasumsikan mata uang dari bahasa email atau lokasi pengirim.
+- Jangan mengubah nominal tanpa mempertahankan sumber dan nilai sebelumnya.
+
+## 2.5 Null and Unknown Values
+
+`null` berarti informasi tidak tersedia, tidak diketahui, atau tidak dapat diekstrak secara valid.
+
+Jangan mengganti informasi yang tidak diketahui dengan:
+
+- Nilai default yang tidak memiliki dasar.
+- Tanggal saat ini.
+- Nominal nol.
+- Timezone default tanpa aturan eksplisit.
+- String kosong yang ambigu.
+
+Gunakan field tambahan seperti `uncertainty_reason` jika diperlukan untuk menjelaskan ketidakpastian.
+
+## 2.6 Enumerations
+
+Semua enum harus didefinisikan secara terpusat.
+
+Nilai enum yang tidak dikenal harus ditangani melalui validasi dan kompatibilitas versi, bukan diterima diam-diam.
+
+---
+
+# 3. Core Entity Contracts
+
+## 3.1 User Contract
+
+Represents an authenticated Yowi user.
+
+```json
+{
+  "id": "uuid",
+  "google_subject_id": "google-unique-subject",
+  "email": "user@example.com",
+  "display_name": "User",
+  "status": "active",
+  "created_at": "2026-12-12T10:00:00Z",
+  "updated_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Rules:
+
+- `google_subject_id` is the stable external identity reference.
+- Email address is not the primary identity key.
+- User data must not be identified solely by an email address.
+- `google_subject_id` must be unique within the Yowi identity system.
+- Never expose authentication credentials in this object.
+
+Allowed initial status:
+
+- `active`
+- `disabled`
+- `deletion_pending`
+- `deleted`
+
+## 3.2 GmailAccount Contract
+
+Represents an authorized Gmail connection.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "gmail_address": "user@gmail.com",
+  "provider": "gmail",
+  "connection_status": "connected",
+  "granted_scopes": [
+    "approved-gmail-scope"
+  ],
+  "last_synced_at": "2026-12-12T10:00:00Z",
+  "created_at": "2026-12-12T09:00:00Z",
+  "updated_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Connection status:
+
+- `connected`
+- `disconnected`
+- `authorization_required`
+- `expired`
+- `error`
+
+Rules:
+
+1. A Gmail account belongs to exactly one Yowi user.
+2. Google login does not automatically imply Gmail authorization.
+3. OAuth access and refresh tokens must not appear in API responses.
+4. Tokens must be stored in an appropriately protected credential store.
+5. The system must retain granted scope information.
+6. Gmail synchronization must verify connection status before accessing the API.
+
+## 3.3 EmailMessage Contract
+
+Represents a Gmail message that has been discovered or processed.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "gmail_account_id": "uuid",
+  "gmail_message_id": "gmail-message-id",
+  "gmail_thread_id": "gmail-thread-id",
+  "sender": {
+    "name": "Example Service",
+    "email": "notification@example.com"
+  },
+  "recipients": [
+    "user@gmail.com"
+  ],
+  "subject": "Payment confirmation",
+  "internal_date": "2026-12-12T08:00:00Z",
+  "labels": [
+    "INBOX"
+  ],
+  "processing_status": "processed",
+  "content_reference": null,
+  "created_at": "2026-12-12T08:01:00Z",
+  "updated_at": "2026-12-12T08:02:00Z"
+}
+```
+
+Processing status:
+
+- `discovered`
+- `retrieved`
+- `queued`
+- `processing`
+- `processed`
+- `failed`
+- `skipped`
+
+Rules:
+
+- `gmail_message_id` is unique within its Gmail account.
+- `gmail_thread_id` groups related messages.
+- `internal_date` represents email receipt time.
+- `content_reference` is an optional pointer to retained content.
+- Full email body storage is subject to the approved retention policy.
+- Sensitive body content must not be exposed through general list APIs.
+
+The system should store only the minimum metadata needed for synchronization, matching, provenance, and user experience.
+
+## 3.4 EmailThread Contract
+
+Represents a logical group of related Gmail messages.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "gmail_account_id": "uuid",
+  "gmail_thread_id": "gmail-thread-id",
+  "subject": "Payment confirmation",
+  "first_message_at": "2026-12-10T08:00:00Z",
+  "last_message_at": "2026-12-12T08:00:00Z",
+  "message_count": 3,
+  "created_at": "2026-12-10T08:01:00Z",
+  "updated_at": "2026-12-12T08:01:00Z"
+}
+```
+
+Rules:
+
+- A thread may contain multiple messages.
+- One thread may be related to multiple Action Items if it contains separate obligations.
+- A thread is not automatically equivalent to one Action Item.
+- Message-level provenance must remain available.
+
+## 3.5 ScanJob Contract
+
+Represents a scan or synchronization operation.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "gmail_account_id": "uuid",
+  "scan_type": "initial_scan",
+  "period": {
+    "start_date": "2026-12-01",
+    "end_date": "2026-12-12",
+    "timezone": "Asia/Jakarta"
+  },
+  "status": "running",
+  "progress": {
+    "total_discovered": 100,
+    "total_processed": 40,
+    "total_failed": 2,
+    "percentage": 40
+  },
+  "started_at": "2026-12-12T09:00:00Z",
+  "completed_at": null,
+  "error_code": null,
+  "created_at": "2026-12-12T09:00:00Z"
+}
+```
+
+Scan types:
+
+- `initial_scan`
+- `incremental_sync`
+- `manual_rescan`
+
+Scan status:
+
+- `queued`
+- `running`
+- `completed`
+- `partially_completed`
+- `failed`
+- `cancelled`
+
+Rules:
+
+- `end_date` must be greater than or equal to `start_date`.
+- Date boundaries must be interpreted using the selected timezone.
+- The system must use a documented inclusive/exclusive boundary convention.
+- A completed scan means all eligible work was processed according to the scan policy.
+- Partial completion must not be represented as full success.
+- Retrying a scan must not duplicate Action Items.
+
+## 3.6 ActionItem Contract
+
+Represents one independently trackable obligation or action.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "title": "Pay electricity bill",
+  "description": "Pay the outstanding electricity bill.",
+  "category": "payment",
+  "lifecycle_status": "open",
+  "progress_status": "not_started",
+  "priority": "high",
+  "event": {
+    "date": null,
+    "time": null,
+    "timezone": null
+  },
+  "deadline": {
+    "date": "2026-12-20",
+    "time": null,
+    "timezone": "Asia/Jakarta"
+  },
+  "location": null,
+  "financial": {
+    "amount": "150000.00",
+    "currency": "IDR",
+    "reference": "INV-12345"
+  },
+  "reminder_status": "active",
+  "origin": "email",
+  "created_by": "ai",
+  "version": 1,
+  "created_at": "2026-12-12T10:00:00Z",
+  "updated_at": "2026-12-12T10:00:00Z",
+  "completed_at": null,
+  "cancelled_at": null
+}
+```
+
+### Allowed category values
+
+- `event`
+- `deadline`
+- `payment`
+- `subscription`
+- `booking`
+- `request`
+- `schedule_update`
+- `cancellation`
+- `confirmation`
+- `general_information`
+
+Important: `schedule_update`, `cancellation`, and `confirmation` may describe an email's classification or change event rather than the category of the resulting Action Item. The backend must distinguish email classification from Action Item category.
+
+### Lifecycle status
+
+- `open`
+- `completed`
+- `cancelled`
+
+### Progress status
+
+- `not_started`
+- `in_progress`
+
+### Priority
+
+- `low`
+- `medium`
+- `high`
+- `urgent`
+
+Priority is a system/user classification, not proof of deadline urgency. The exact scoring policy remains separately configurable.
+
+### Reminder status
+
+- `active`
+- `snoozed`
+- `disabled`
+
+### Origin
+
+- `email`
+- `user`
+
+### Created by
+
+- `ai`
+- `user`
+- `system`
+
+Rules:
+
+1. Every Action Item belongs to one user.
+2. An Action Item may have multiple source emails.
+3. An Action Item represents one independently trackable obligation.
+4. A single email may produce multiple Action Items.
+5. `completed` and `cancelled` are mutually exclusive lifecycle states.
+6. `overdue` is derived, not a lifecycle state.
+7. Reminder status is independent from lifecycle status.
+8. `version` increases whenever a relevant persisted state changes.
+9. User edits must not be silently overwritten by AI extraction.
+10. `completed_at` is populated only when lifecycle status is `completed`.
+11. `cancelled_at` is populated only when lifecycle status is `cancelled`.
+
+## 3.7 ActionSource Contract
+
+Represents the relationship between an Action Item and a source message.
+
+```json
+{
+  "id": "uuid",
+  "action_item_id": "uuid",
+  "email_message_id": "uuid",
+  "relationship_type": "origin",
+  "created_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Relationship types:
+
+- `origin`
+- `update`
+- `completion_evidence`
+- `cancellation_evidence`
+- `supporting_context`
+
+Rules:
+
+- One Action Item can have multiple ActionSource records.
+- One EmailMessage can be linked to multiple Action Items.
+- Provenance links must not be deleted during ordinary Action Item updates.
+- The source relationship must describe the role of the message.
+
+## 3.8 Evidence Contract
+
+Represents information supporting an extraction, match, update, or completion decision.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "action_item_id": "uuid",
+  "email_message_id": "uuid",
+  "evidence_type": "payment_confirmation",
+  "target_field": "lifecycle_status",
+  "evidence_reference": {
+    "type": "body_excerpt",
+    "reference": "source-location-or-content-reference"
+  },
+  "interpretation": "The email states that payment was successfully received.",
+  "confidence": 0.98,
+  "created_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Evidence types may include:
+
+- `date_extraction`
+- `time_extraction`
+- `amount_extraction`
+- `deadline_extraction`
+- `schedule_change`
+- `cancellation`
+- `payment_pending`
+- `payment_initiated`
+- `payment_confirmation`
+- `booking_confirmation`
+- `submission_confirmation`
+- `other`
+
+Rules:
+
+- Evidence must reference an existing source message when derived from email.
+- Evidence must not be fabricated.
+- Confidence must be within the range 0 to 1 when supplied.
+- Confidence is not equivalent to proof.
+- Evidence used for automatic completion must be linked to the relevant Action Item.
+- Sensitive evidence content follows the approved retention policy.
+- Evidence records should be immutable after creation; corrections should create new records or explicit superseding records.
+
+## 3.9 ActionHistory Contract
+
+Represents an auditable change to an Action Item.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "action_item_id": "uuid",
+  "actor_type": "system",
+  "event_type": "automatic_completion",
+  "changes": [
+    {
+      "field": "lifecycle_status",
+      "previous_value": "open",
+      "new_value": "completed"
+    }
+  ],
+  "reason": "Verified payment confirmation.",
+  "evidence_ids": [
+    "uuid"
+  ],
+  "policy_version": "verification-policy-v1",
+  "model_version": "model-version",
+  "prompt_version": "prompt-version",
+  "created_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Actor types:
+
+- `user`
+- `ai`
+- `system`
+
+Event types:
+
+- `action_created`
+- `action_updated`
+- `manual_completion`
+- `automatic_completion`
+- `action_cancelled`
+- `reminder_updated`
+- `verification_rejected`
+- `conflict_detected`
+
+Rules:
+
+- AI may be recorded as the source of a proposal.
+- Backend/system is the actor for an approved automatic mutation.
+- Manual completion must be recorded as user-initiated.
+- Audit records must not be silently overwritten.
+- Every automatic completion must reference the relevant evidence and policy version.
+
+## 3.10 Reminder Contract
+
+Represents a scheduled reminder associated with an Action Item.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "action_item_id": "uuid",
+  "scheduled_at": "2026-12-18T09:00:00Z",
+  "timezone": "Asia/Jakarta",
+  "status": "active",
+  "delivery_attempts": 0,
+  "last_delivery_at": null,
+  "created_at": "2026-12-12T10:00:00Z",
+  "updated_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Reminder status:
+
+- `active`
+- `snoozed`
+- `disabled`
+- `delivered`
+- `failed`
+- `cancelled`
+
+Rules:
+
+- A reminder belongs to one Action Item.
+- A reminder must be revalidated against the latest Action Item state before delivery.
+- A completed or cancelled action must not generate future reminders.
+- Dismissal of an Android notification does not modify this contract's Action Item lifecycle.
+- Snooze changes reminder scheduling, not the Action Item deadline.
+
+## 3.11 Device Contract
+
+Represents an Android notification destination.
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "platform": "android",
+  "push_token": "protected-token-reference",
+  "permission_status": "granted",
+  "last_seen_at": "2026-12-12T10:00:00Z",
+  "created_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Rules:
+
+- Push tokens are private credentials.
+- Push tokens must not be exposed in ordinary API responses.
+- Invalid tokens must be retired.
+- Notification permission status is not equivalent to guaranteed delivery.
+
+## 3.12 Conversation and ChatMessage Contracts
+
+Conversation:
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "created_at": "2026-12-12T10:00:00Z",
+  "updated_at": "2026-12-12T10:00:00Z"
+}
+```
+
+ChatMessage:
+
+```json
+{
+  "id": "uuid",
+  "conversation_id": "uuid",
+  "role": "user",
+  "content": "What should I do today?",
+  "created_at": "2026-12-12T10:00:00Z"
+}
+```
+
+Allowed roles:
+
+- `user`
+- `assistant`
+- `tool`
+
+Rules:
+
+- Conversation belongs to one user.
+- Assistant responses must use authorized context.
+- Tool calls and results must be distinguishable from ordinary messages.
+- Conversation retention is TBD.
+- Sensitive email content should not be copied into chat history unnecessarily.
+
+---
+
+# 4. AI Contracts
+
+AI is a processing component. It does not own persistent business data.
+
+All AI outputs must follow versioned contracts.
+
+## 4.1 Email Analysis Request
+
+The Email Intelligence module receives normalized email content.
+
+```json
+{
+  "contract_version": "1.0",
+  "request_id": "uuid",
+  "user_id": "uuid",
+  "gmail_account_id": "uuid",
+  "message": {
+    "email_message_id": "uuid",
+    "gmail_message_id": "gmail-message-id",
+    "gmail_thread_id": "gmail-thread-id",
+    "sender": "notification@example.com",
+    "subject": "Payment due",
+    "received_at": "2026-12-12T08:00:00Z",
+    "body_text": "Normalized email body",
+    "thread_context": []
+  },
+  "processing_context": {
+    "existing_action_candidates": [],
+    "schema_version": "email-analysis-v1"
+  }
+}
+```
+
+Rules:
+
+- Email body is untrusted content.
+- User and account IDs are server-supplied, never trusted from email content.
+- Existing action candidates are optional contextual information.
+- The AI must not assume that a candidate is a confirmed match.
+
+## 4.2 Email Analysis Response
+
+```json
+{
+  "contract_version": "1.0",
+  "request_id": "uuid",
+  "schema_version": "email-analysis-v1",
+  "classification": {
+    "category": "payment",
+    "confidence": 0.97
+  },
+  "actionability": {
+    "is_actionable": true,
+    "reason": "The message requests payment before a stated deadline.",
+    "confidence": 0.98
+  },
+  "extracted_items": [
+    {
+      "title": "Pay electricity bill",
+      "category": "payment",
+      "description": "Pay the outstanding electricity bill.",
+      "event": {
+        "date": null,
+        "time": null,
+        "timezone": null
+      },
+      "deadline": {
+        "date": "2026-12-20",
+        "time": null,
+        "timezone": "Asia/Jakarta"
+      },
+      "financial": {
+        "amount": "150000.00",
+        "currency": "IDR",
+        "reference": "INV-12345"
+      },
+      "location": null,
+      "priority_suggestion": "high",
+      "required_actions": [
+        "Pay the outstanding bill"
+      ],
+      "evidence": [
+        {
+          "field": "deadline.date",
+          "quote": "Payment must be completed by 20 December 2026.",
+          "confidence": 0.99
+        },
+        {
+          "field": "financial.amount",
+          "quote": "Total amount: IDR 150,000.",
+          "confidence": 0.99
+        }
+      ]
+    }
+  ],
+  "message_change": {
+    "change_type": "new_obligation",
+    "related_action_candidates": []
+  },
+  "uncertainties": [],
+  "model_metadata": {
+    "provider": "provider-name",
+    "model": "model-name",
+    "model_version": "version",
+    "prompt_version": "prompt-version"
+  }
+}
+```
+
+Allowed `change_type` values:
+
+- `new_obligation`
+- `possible_update`
+- `possible_cancellation`
+- `possible_confirmation`
+- `informational`
+- `uncertain`
+
+Rules:
+
+1. The response must conform to the versioned schema.
+2. `confidence` is a model estimate, not a guaranteed probability.
+3. Every important extracted field should have evidence.
+4. The AI must not generate an internal Action Item ID.
+5. The AI must not generate a confirmed lifecycle status.
+6. The AI must not authorize completion.
+7. The backend independently validates all values.
+8. `extracted_items` may contain multiple obligations from one email.
+9. If no action is present, return an empty `extracted_items` array.
+10. Unknown values must be null.
+
+## 4.3 Action Matching Request
+
+```json
+{
+  "contract_version": "1.0",
+  "request_id": "uuid",
+  "user_id": "uuid",
+  "email_message_id": "uuid",
+  "extracted_item": {},
+  "candidate_actions": [
+    {
+      "action_item_id": "uuid",
+      "title": "Pay electricity bill",
+      "category": "payment",
+      "deadline": {
+        "date": "2026-12-20"
+      },
+      "financial": {
+        "amount": "150000.00",
+        "currency": "IDR",
+        "reference": "INV-12345"
+      }
+    }
+  ]
+}
+```
+
+## 4.4 Action Matching Response
+
+```json
+{
+  "contract_version": "1.0",
+  "request_id": "uuid",
+  "match_result": {
+    "decision": "match_candidate",
+    "candidate_action_item_id": "uuid",
+    "confidence": 0.98,
+    "matching_signals": [
+      "same_invoice_reference",
+      "same_amount",
+      "same_currency"
+    ],
+    "conflicting_signals": []
+  }
+}
+```
+
+Allowed decisions:
+
+- `match_candidate`
+- `new_action_candidate`
+- `ambiguous`
+- `no_match`
+
+Rules:
+
+- A match candidate is not yet an approved database update.
+- The backend verifies user ownership.
+- The backend checks recurrence identity and duplicate constraints.
+- Conflicting signals may block automatic matching.
+- Semantic similarity alone must not authorize merging.
+
+## 4.5 Completion Verification Request
+
+```json
+{
+  "contract_version": "1.0",
+  "request_id": "uuid",
+  "action_item": {
+    "id": "uuid",
+    "category": "payment",
+    "lifecycle_status": "open",
+    "financial": {
+      "amount": "150000.00",
+      "currency": "IDR",
+      "reference": "INV-12345"
+    }
+  },
+  "candidate_evidence": [
+    {
+      "evidence_id": "uuid",
+      "email_message_id": "uuid",
+      "evidence_type": "payment_confirmation",
+      "content": "Payment of IDR 150,000 was received for invoice INV-12345."
+    }
+  ]
+}
+```
+
+## 4.6 Completion Verification Response
+
+```json
+{
+  "contract_version": "1.0",
+  "request_id": "uuid",
+  "verification_result": {
+    "decision": "completion_candidate",
+    "confidence": 0.99,
+    "matched_conditions": [
+      "same_amount",
+      "same_currency",
+      "same_invoice_reference",
+      "successful_payment_language"
+    ],
+    "missing_conditions": [],
+    "conflicts": [],
+    "evidence_ids": [
+      "uuid"
+    ]
+  }
+}
+```
+
+Allowed decisions:
+
+- `completion_candidate`
+- `not_completed`
+- `insufficient_evidence`
+- `conflicting_evidence`
+
+**Critical:** `completion_candidate` is not equivalent to a completed Action Item. The backend must apply the approved verification policy and authorize the transition.
+
+---
+
+# 5. State Contracts
+
+## 5.1 Action Item State
+
+Lifecycle:
+
+```text
+                 +----------------+
+                 |      OPEN      |
+                 +----------------+
+                    /          \
+                   /            \
+                  v              v
+          +-------------+  +-------------+
+          |  COMPLETED  |  |  CANCELLED  |
+          +-------------+  +-------------+
+```
+
+Allowed transitions:
+
+| Current | Target | Allowed actor |
+|---|---|---|
+| None | `open` | Backend |
+| `open` | `completed` | User or authorized backend verification |
+| `open` | `cancelled` | User or authorized backend cancellation |
+| `completed` | `open` | Explicit user/system correction policy only |
+| `cancelled` | `open` | Explicit user/system correction policy only |
+
+No transition is permitted solely because an Android notification is dismissed.
+
+Reopening a completed or cancelled action must be explicitly audited.
+
+## 5.2 Progress State
+
+- `not_started`
+- `in_progress`
+
+Progress does not change lifecycle.
+
+## 5.3 Reminder State
+
+- `active`
+- `snoozed`
+- `disabled`
+
+Reminder delivery state is separate from reminder scheduling state. Implementations may use separate fields or a richer internal state model, but the public contract must preserve these semantic distinctions.
+
+## 5.4 Derived Overdue State
+
+Overdue is computed:
+
+```text
+is_overdue =
+    lifecycle_status == "open"
+    AND deadline_is_in_the_past
+```
+
+The calculation must use the applicable timezone and a clearly defined deadline boundary.
+
+An action without a deadline is not automatically overdue.
+
+---
+
+# 6. Event Contracts
+
+Events communicate that a meaningful operation has occurred.
+
+An event is a notification of a committed state change, not an instruction to trust arbitrary external data.
+
+## 6.1 Standard Event Envelope
+
+```json
+{
+  "event_id": "uuid",
+  "event_type": "action.created",
+  "event_version": "1.0",
+  "occurred_at": "2026-12-12T10:00:00Z",
+  "producer": "action-management",
+  "user_id": "uuid",
+  "correlation_id": "uuid",
+  "causation_id": "uuid",
+  "payload": {}
+}
+```
+
+Fields:
+
+- `event_id`: unique event identifier.
+- `event_type`: event name.
+- `event_version`: contract version.
+- `occurred_at`: event timestamp.
+- `producer`: originating module.
+- `user_id`: owner of the affected data.
+- `correlation_id`: groups related operations.
+- `causation_id`: identifies the event or request that caused this event.
+- `payload`: event-specific data.
+
+## 6.2 Initial Event Catalog
+
+| Event | Producer | Consumer |
+|---|---|---|
+| `gmail.connected` | Gmail Authorization | Email Scanning |
+| `gmail.disconnected` | Gmail Authorization | Email Scanning, Settings |
+| `scan.requested` | Email Scanning | Job Processor |
+| `scan.completed` | Email Scanning | Application |
+| `email.discovered` | Email Scanning | Email Intelligence |
+| `email.retrieved` | Email Scanning | Email Intelligence |
+| `email.analysis.completed` | Email Intelligence | Action Matching |
+| `action.match.proposed` | Action Matching | Action Management |
+| `action.created` | Action Management | Reminder, Notification |
+| `action.updated` | Action Management | Reminder, Notification |
+| `action.cancelled` | Action Management | Reminder |
+| `action.completed` | Action Management | Reminder, Notification |
+| `evidence.detected` | Verification | Action Matching, Verification |
+| `verification.completed` | Verification | Action Management |
+| `reminder.scheduled` | Reminder Management | Notification Delivery |
+| `reminder.delivery.requested` | Reminder Management | Notification Delivery |
+| `notification.delivered` | Notification Delivery | Reminder Management |
+| `notification.failed` | Notification Delivery | Reminder Management |
+
+## 6.3 Event Rules
+
+1. Events that represent successful state changes must be emitted only after the corresponding change is committed.
+2. Consumers must tolerate duplicate event delivery.
+3. Consumers must validate event ownership and payload.
+4. Event handlers must be idempotent.
+5. Failed event processing must be recoverable.
+6. Event ordering must not be assumed unless explicitly guaranteed.
+7. Events must not contain OAuth secrets or unnecessary email body content.
+8. Event payloads should use identifiers and minimal required data.
+
+---
+
+# 7. API Contract Conventions
+
+The exact endpoint paths are not final. The following logical contracts define required behavior.
+
+## 7.1 Standard Success Response
+
+```json
+{
+  "success": true,
+  "data": {},
+  "meta": {
+    "request_id": "uuid",
+    "contract_version": "1.0"
+  }
+}
+```
+
+## 7.2 Standard Error Response
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "The request contains invalid data.",
+    "details": []
+  },
+  "meta": {
+    "request_id": "uuid",
+    "contract_version": "1.0"
+  }
+}
+```
+
+Error codes should distinguish:
+
+- `AUTHENTICATION_REQUIRED`
+- `AUTHORIZATION_DENIED`
+- `RESOURCE_NOT_FOUND`
+- `VALIDATION_ERROR`
+- `CONFLICT`
+- `RATE_LIMITED`
+- `EXTERNAL_PROVIDER_ERROR`
+- `PROCESSING_FAILED`
+- `INTERNAL_ERROR`
+
+Do not expose internal stack traces, tokens, or sensitive source content in client-facing errors.
+
+## 7.3 Asynchronous Job Response
+
+Long-running operations such as scanning must return a job reference.
+
+```json
+{
+  "success": true,
+  "data": {
+    "job_id": "uuid",
+    "status": "queued"
+  },
+  "meta": {
+    "request_id": "uuid",
+    "contract_version": "1.0"
+  }
+}
+```
+
+The client retrieves progress separately.
+
+## 7.4 Idempotency Contract
+
+Operations that create or trigger consequential work should support an idempotency key.
+
+Example:
+
+```text
+Idempotency-Key: unique-client-or-job-operation-key
+```
+
+Rules:
+
+- Same key and same request must not create duplicate work.
+- Same key with a materially different request must return a conflict.
+- Idempotency records must have an explicit retention policy.
+- Gmail message processing should additionally enforce uniqueness using Gmail account and Gmail message ID.
+
+## 7.5 Concurrency Contract
+
+Action Item updates must prevent stale writes.
+
+Recommended mechanism:
+
+- `version` field or equivalent optimistic concurrency control.
+- Update requests provide the expected version.
+- A mismatch returns `CONFLICT`.
+- The client refreshes the latest Action Item before retrying.
+
+Example:
+
+```json
+{
+  "action_item_id": "uuid",
+  "expected_version": 3,
+  "changes": {
+    "deadline": {
+      "date": "2026-12-22",
+      "time": null,
+      "timezone": "Asia/Jakarta"
+    }
+  }
+}
+```
+
+---
+
+# 8. Data Ownership and Security
+
+## 8.1 Ownership Rules
+
+Every user-owned entity must be scoped to an authenticated user.
+
+Backend authorization must verify:
+
+- User owns GmailAccount.
+- User owns EmailMessage.
+- User owns ActionItem.
+- User owns Evidence.
+- User owns Reminder.
+- User owns Conversation.
+- User owns Device.
+
+Never trust `user_id` supplied by the mobile client as proof of ownership.
+
+## 8.2 Sensitive Data Rules
+
+- OAuth tokens must never appear in ordinary data contracts.
+- Full email body storage is not assumed by default.
+- Logs must not contain secrets.
+- Push notification content should minimize exposure.
+- AI requests should contain only necessary context.
+- AI provider data retention and processing terms must be reviewed before public deployment.
+
+## 8.3 Data Retention
+
+Retention periods are TBD.
+
+Before implementation, define:
+
+- Email metadata retention.
+- Email body retention.
+- Evidence retention.
+- Action History retention.
+- Conversation retention.
+- OAuth token retention.
+- Account deletion behavior.
+- Backup deletion behavior.
+
+---
+
+# 9. Contract Versioning
+
+Every AI schema, event schema, and external API contract must be versioned.
+
+Rules:
+
+1. Additive optional fields may be introduced without changing existing field meaning.
+2. Removing or changing the meaning of a field is a breaking change.
+3. Enum additions must be handled explicitly by consumers.
+4. Breaking changes require a version update and migration plan.
+5. AI prompts and output schemas must be versioned independently.
+6. Persisted historical records must remain interpretable after schema changes.
+
+---
+
+# 10. Source-of-Truth Ownership
+
+| Data | Authoritative module |
+|---|---|
+| User identity mapping | Authentication |
+| Gmail authorization state | Gmail Authorization |
+| Gmail message identifiers and sync state | Email Scanning |
+| Email classification and extracted candidates | Email Intelligence |
+| Match decisions and duplicate validation | Action Matching / Backend Policy |
+| Action Item lifecycle and persistent fields | Action Management |
+| Evidence interpretation | Verification |
+| Final automatic completion authorization | Backend Verification Policy |
+| Reminder schedule | Reminder Management |
+| Android delivery outcome | Notification Delivery |
+| Audit history | Audit / Action Management |
+
+No module may silently mutate data owned by another module.
+
+Cross-module changes must use explicit operations or events.
+
+---
+
+# 11. Non-negotiable Agent Rules
+
+1. Read `PRODUCT_CONTEXT.md` and `PRODUCT_REQUIREMENTS.md` before implementing these contracts.
+2. Treat this document as the canonical data contract.
+3. Do not invent alternative field names or status values without documenting a contract change.
+4. Do not let AI output directly update persistent Action Item state.
+5. Do not use Gmail external IDs as internal database primary keys.
+6. Do not treat a thread as a single Action Item by default.
+7. Do not merge obligations using semantic similarity alone.
+8. Do not delete source provenance during updates.
+9. Do not use floating-point values as the canonical money representation.
+10. Do not infer missing dates, amounts, currencies, or timezone.
+11. Do not collapse lifecycle, progress, and reminder state.
+12. Do not mark an Action Item completed from notification dismissal.
+13. Make asynchronous consumers idempotent.
+14. Record consequential state changes in ActionHistory.
+15. Keep contracts and tests synchronized.
+16. If a required field or enum is insufficient, propose a documented change rather than silently extending the contract.
+
+---
+
+# 12. Open Contract Decisions
+
+| ID | Decision | Status |
+|---|---|---|
+| DC-TBD-01 | Database-specific types and constraints | TBD |
+| DC-TBD-02 | Exact API paths and HTTP methods | TBD |
+| DC-TBD-03 | Event transport and delivery guarantees | TBD |
+| DC-TBD-04 | Email content retention and storage | TBD |
+| DC-TBD-05 | Evidence content retention | TBD |
+| DC-TBD-06 | AI provider and exact schema constraints | TBD |
+| DC-TBD-07 | Exact decimal precision and currency handling | TBD |
+| DC-TBD-08 | Idempotency retention period | TBD |
+| DC-TBD-09 | Event retry and dead-letter policy | TBD |
+| DC-TBD-10 | Account deletion and backup retention | TBD |
+
+**End of `DATA_CONTRACTS.md`.**

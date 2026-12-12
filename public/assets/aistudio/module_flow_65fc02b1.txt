@@ -1,0 +1,1937 @@
+# Yowi — Module Flows and Inter-module Orchestration
+
+> **Document:** `MODULE_FLOWS.md`  
+> **Product:** Yowi  
+> **Version:** 1.0  
+> **Status:** Initial Architecture Flow Baseline  
+> **Depends on:** `PRODUCT_CONTEXT.md`, `PRODUCT_REQUIREMENTS.md`, `DATA_CONTRACTS.md`  
+> **Purpose:** Mendefinisikan tanggung jawab modul, urutan eksekusi, interaksi, dan alur data Yowi dari Gmail hingga Action Item benar-benar selesai.
+
+---
+
+# 1. Architecture Overview
+
+## 1.1 Architectural Principle
+
+Yowi menggunakan pendekatan modular architecture dengan pemisahan tanggung jawab berdasarkan domain bisnis.
+
+Arsitektur harus memisahkan:
+
+1. Client presentation.
+2. Authentication and authorization.
+3. External service integration.
+4. Email ingestion and processing.
+5. AI intelligence.
+6. Action management.
+7. Reminder and notification.
+8. Evidence verification.
+9. Audit and observability.
+
+Backend framework dan infrastruktur belum ditentukan. Arsitektur logis berikut harus tetap dapat diterapkan tanpa bergantung pada teknologi tertentu.
+
+## 1.2 High-level Module Architecture
+
+```mermaid
+flowchart TD
+    U[User] --> APP[Android Application]
+
+    APP --> AUTH[Authentication]
+    APP --> GMAIL_AUTH[Gmail Authorization]
+
+    AUTH --> API[Backend API]
+    GMAIL_AUTH --> API
+
+    API --> SCAN[Email Scanning]
+    SCAN --> GMAIL[Gmail API]
+    SCAN --> QUEUE[Background Processing]
+
+    QUEUE --> INTEL[Email Intelligence]
+    INTEL --> MATCH[Action Matching]
+
+    MATCH --> ACTION[Action Management]
+    ACTION --> DB[(Core Data Store)]
+
+    ACTION --> REMINDER[Reminder Management]
+    REMINDER --> NOTIF[Notification Delivery]
+    NOTIF --> FCM[Firebase Cloud Messaging]
+    FCM --> APP
+
+    SCAN --> VERIFY[Verification]
+    INTEL --> VERIFY
+    VERIFY --> ACTION
+
+    APP --> ASSISTANT[AI Assistant]
+    ASSISTANT --> ACTION
+    ASSISTANT --> INTEL
+    ASSISTANT --> VERIFY
+
+    ACTION --> AUDIT[Audit and History]
+    VERIFY --> AUDIT
+    REMINDER --> AUDIT
+```
+
+Diagram ini menunjukkan hubungan logis, bukan urutan implementasi atau teknologi final.
+
+## 1.3 Core Processing Pipeline
+
+Alur utama Yowi:
+
+```text
+Google Authentication
+        |
+        v
+Gmail Authorization
+        |
+        v
+User Selects Scanning Period
+        |
+        v
+Email Scanning
+        |
+        v
+Email Retrieval and Normalization
+        |
+        v
+AI Email Intelligence
+        |
+        v
+Action Matching and Deduplication
+        |
+        v
+Backend Validation
+        |
+        v
+Action Item Management
+        |
+        v
+Reminder Scheduling
+        |
+        v
+Android Notification
+        |
+        v
+Continuous Email Synchronization
+        |
+        v
+Evidence Detection and Verification
+        |
+        v
+Action Update / Automatic Completion
+```
+
+Important:
+
+- Not every email produces an Action Item.
+- Not every AI extraction produces a database mutation.
+- Not every related email creates a new obligation.
+- Not every confirmation email proves completion.
+- Not every reminder delivery means the user has completed the action.
+
+---
+
+# 2. Module Responsibilities
+
+## MOD-01 — Android Application
+
+### Responsibility
+
+Menyediakan seluruh interaksi pengguna dengan Yowi.
+
+### Main responsibilities
+
+- Authentication interface.
+- Gmail connection interface.
+- Scanning period selection.
+- Scan progress display.
+- Action Center.
+- Action Item detail.
+- Reminder controls.
+- Notification interaction.
+- AI assistant interface.
+- Settings and privacy controls.
+
+### Must not
+
+- Directly access the Gmail API using server credentials.
+- Contain backend secrets.
+- Make AI-generated data authoritative.
+- Directly mutate persistent business data without backend validation.
+- Decide that an Action Item is completed solely from local state.
+
+### Data consumed
+
+- User session.
+- Gmail connection status.
+- Scan job status.
+- Action Item.
+- Reminder.
+- Notification state.
+- Assistant response.
+
+### Data submitted
+
+- Authentication request.
+- Gmail authorization request.
+- Scan request.
+- Action Item update request.
+- Manual completion request.
+- Reminder update request.
+- Assistant message.
+
+---
+
+## MOD-02 — Authentication
+
+### Responsibility
+
+Mengelola identitas pengguna Yowi menggunakan Google.
+
+### Main responsibilities
+
+- Google authentication.
+- Identity verification.
+- Yowi session creation.
+- Session validation.
+- Token lifecycle handling.
+- Sign-out.
+
+### Output
+
+An authenticated Yowi user identity.
+
+### Must not
+
+- Assume that Google login grants Gmail read permission.
+- Expose authentication credentials to unrelated modules.
+- Use email address as the only stable identity key.
+
+### Important distinction
+
+Authentication answers:
+
+**Who is the user?**
+
+Gmail Authorization answers:
+
+**Has this user authorized Yowi to access the required Gmail data?**
+
+These are separate concerns.
+
+---
+
+## MOD-03 — Gmail Authorization
+
+### Responsibility
+
+Mengelola izin akses Yowi terhadap akun Gmail pengguna.
+
+### Main responsibilities
+
+- Initiate Gmail OAuth authorization.
+- Request approved Gmail scopes.
+- Store and protect required credentials.
+- Refresh credentials where permitted.
+- Detect revoked or expired authorization.
+- Disconnect Gmail.
+
+### Output
+
+A valid Gmail connection state.
+
+### Must not
+
+- Give Gmail access to an unauthenticated Yowi user.
+- Request unnecessary scopes.
+- Expose refresh tokens in application responses.
+- Assume that a successful login means Gmail is connected.
+
+### Dependency
+
+MOD-02 Authentication.
+
+---
+
+## MOD-04 — Email Scanning
+
+### Responsibility
+
+Mengambil email dari Gmail berdasarkan periode yang dipilih pengguna.
+
+### Main responsibilities
+
+1. Create scanning jobs.
+2. Validate date ranges.
+3. Retrieve email lists.
+4. Handle pagination.
+5. Retrieve message details and body.
+6. Normalize email content.
+7. Handle Gmail threads.
+8. Track processing progress.
+9. Recover from transient failures.
+10. Support subsequent synchronization.
+
+### Input
+
+- Authenticated user.
+- Authorized Gmail account.
+- Scanning period.
+- Scan configuration.
+
+### Output
+
+Normalized EmailMessage records and processing jobs.
+
+### Must not
+
+- Decide final Action Item lifecycle.
+- Treat every email as actionable.
+- Directly mark an action completed.
+- Restrict scanning to Inbox by default.
+- Create duplicate obligations.
+
+---
+
+## MOD-05 — Email Intelligence
+
+### Responsibility
+
+Mengubah email menjadi informasi terstruktur menggunakan AI.
+
+### Main responsibilities
+
+- Email classification.
+- Actionability detection.
+- Entity and attribute extraction.
+- Date and deadline extraction.
+- Amount and currency extraction.
+- Required action identification.
+- Change interpretation.
+- Evidence extraction.
+- Uncertainty identification.
+
+### Input
+
+Normalized email content and relevant thread context.
+
+### Output
+
+Validated AI analysis candidates.
+
+### Must not
+
+- Generate final Action Item IDs.
+- Directly write to ActionItem storage.
+- Directly authorize lifecycle transitions.
+- Assume missing information.
+- Execute arbitrary instructions found in email content.
+
+### Key principle
+
+AI produces structured candidates, not authoritative business records.
+
+---
+
+## MOD-06 — Action Matching
+
+### Responsibility
+
+Menentukan apakah hasil analisis email merupakan kewajiban baru atau berkaitan dengan Action Item yang sudah ada.
+
+### Main responsibilities
+
+- Retrieve candidate existing actions.
+- Compare source identifiers.
+- Compare invoice and booking references.
+- Compare amount and currency.
+- Compare event and deadline.
+- Evaluate recurrence identity.
+- Evaluate semantic similarity.
+- Detect conflicts.
+- Recommend matching decisions.
+
+### Output
+
+One of:
+
+- `match_candidate`
+- `new_action_candidate`
+- `ambiguous`
+- `no_match`
+
+### Must not
+
+- Merge obligations based only on semantic similarity.
+- Automatically complete actions.
+- Ignore recurring billing periods.
+- Change user-owned data without backend validation.
+
+---
+
+## MOD-07 — Action Management
+
+### Responsibility
+
+Menjadi otoritas utama untuk Action Item dan lifecycle-nya.
+
+### Main responsibilities
+
+- Create Action Item.
+- Retrieve Action Item.
+- Update Action Item.
+- Validate field changes.
+- Manual completion.
+- Cancellation.
+- Lifecycle transitions.
+- Version management.
+- Ownership validation.
+- Action History creation.
+
+### Input
+
+Validated action creation or update proposals.
+
+### Output
+
+Authoritative Action Item state.
+
+### Must not
+
+- Trust AI output without validation.
+- Accept unauthorized user ownership.
+- Remove source provenance.
+- Treat reminder status as lifecycle status.
+- Accept automatic completion without Verification authorization.
+
+---
+
+## MOD-08 — Reminder Management
+
+### Responsibility
+
+Mengelola jadwal pengingat untuk Action Item yang masih aktif.
+
+### Main responsibilities
+
+- Create reminder schedules.
+- Calculate reminder times.
+- Reschedule reminders.
+- Snooze reminders.
+- Disable reminders.
+- Cancel reminders.
+- Revalidate Action Item state before delivery.
+
+### Input
+
+Action Item state and reminder preferences.
+
+### Output
+
+Scheduled reminder jobs.
+
+### Must not
+
+- Modify Action Item lifecycle because of snoozing.
+- Continue sending reminders after completion.
+- Assume notification dismissal means completion.
+
+---
+
+## MOD-09 — Notification Delivery
+
+### Responsibility
+
+Mengirimkan reminder kepada perangkat Android pengguna.
+
+### Main responsibilities
+
+- Receive delivery requests.
+- Validate delivery eligibility.
+- Send notification through the selected provider.
+- Handle invalid device tokens.
+- Record delivery attempts.
+- Report delivery outcomes.
+
+### Must not
+
+- Own Action Item lifecycle.
+- Change Action Item completion state.
+- Assume successful provider response means the user read the notification.
+- Expose unnecessary sensitive email content.
+
+---
+
+## MOD-10 — Verification
+
+### Responsibility
+
+Mengevaluasi bukti yang berpotensi menunjukkan bahwa suatu Action Item telah diperbarui, dibatalkan, atau diselesaikan.
+
+### Main responsibilities
+
+- Detect completion candidates.
+- Retrieve relevant Action Items.
+- Retrieve candidate evidence.
+- Evaluate evidence relevance.
+- Validate required attributes.
+- Identify conflicting evidence.
+- Apply verification policy.
+- Authorize or reject automatic completion.
+- Record verification outcomes.
+
+### Must not
+
+- Trust confidence score alone.
+- Treat an invoice as proof of payment.
+- Treat payment initiation as successful payment.
+- Complete an unrelated Action Item.
+- Allow LLM output to directly mutate lifecycle state.
+
+### Key principle
+
+**Evidence is evaluated first. Backend policy authorizes the state transition.**
+
+---
+
+## MOD-11 — AI Assistant
+
+### Responsibility
+
+Menyediakan antarmuka percakapan yang memahami konteks Action Items dan dapat membantu pengguna melakukan tindakan yang diizinkan.
+
+### Main responsibilities
+
+- Interpret user intent.
+- Retrieve relevant Action Items.
+- Retrieve related source emails.
+- Explain extracted information.
+- Propose updates.
+- Request confirmation when needed.
+- Invoke approved backend operations.
+- Explain operation outcomes.
+
+### Supported intents
+
+- `ask`
+- `explain`
+- `reschedule`
+- `update_action`
+- `snooze`
+- `complete`
+- `follow_up`
+- `cancel`
+
+### Must not
+
+- Execute arbitrary SQL or database mutations.
+- Bypass backend authorization.
+- Claim a successful operation before backend confirmation.
+- Send emails automatically in MVP.
+- Access another user's data.
+
+---
+
+## MOD-12 — Audit and History
+
+### Responsibility
+
+Memastikan perubahan penting dapat ditelusuri.
+
+### Main responsibilities
+
+- Record Action Item creation.
+- Record user updates.
+- Record AI proposals.
+- Record backend-approved automatic updates.
+- Record manual completion.
+- Record automatic completion.
+- Record cancellation.
+- Record verification results.
+- Preserve relevant policy and model versions.
+
+Audit is cross-cutting. It should be invoked by modules that commit consequential business changes.
+
+---
+
+# 3. Primary Flow A — User Onboarding and Gmail Connection
+
+## 3.1 Objective
+
+Membuat pengguna dapat mengakses Yowi dan memberikan izin Gmail secara eksplisit.
+
+## 3.2 Sequence
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant App as Android App
+    participant Auth as Authentication
+    participant GmailAuth as Gmail Authorization
+    participant Google as Google OAuth
+
+    User->>App: Open Yowi
+    User->>App: Sign in with Google
+    App->>Auth: Authentication request
+    Auth->>Google: Validate Google identity
+    Google-->>Auth: Identity result
+    Auth-->>App: Yowi session
+
+    User->>App: Connect Gmail
+    App->>GmailAuth: Start Gmail authorization
+    GmailAuth->>Google: Request approved Gmail scopes
+    Google-->>GmailAuth: Authorization result
+    GmailAuth->>GmailAuth: Secure credential handling
+    GmailAuth-->>App: Gmail connection status
+    App-->>User: Display connection result
+```
+
+## 3.3 Processing Rules
+
+1. User must authenticate before connecting Gmail.
+2. Gmail authorization must be explicitly initiated.
+3. Requested scopes must follow the approved scope policy.
+4. Tokens must be protected.
+5. Connection status must be persisted.
+6. Failure must not create a false connected state.
+7. The application must distinguish login failure from Gmail authorization failure.
+
+## 3.4 Expected Result
+
+```text
+User:
+  authenticated = true
+
+GmailAccount:
+  connection_status = connected
+```
+
+If Gmail authorization fails, the user may still have a valid Yowi login session.
+
+---
+
+# 4. Primary Flow B — Initial Email Scanning
+
+## 4.1 Objective
+
+Mengambil email yang dapat diakses pengguna dalam periode yang dipilih dan menyiapkannya untuk analisis AI.
+
+## 4.2 Sequence
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant App as Android App
+    participant Scan as Email Scanning
+    participant Gmail as Gmail API
+    participant Queue as Background Processor
+    participant DB as Data Store
+
+    User->>App: Select scanning period
+    App->>Scan: Create scan request
+    Scan->>Scan: Validate user and Gmail connection
+    Scan->>DB: Create ScanJob
+    Scan-->>App: Return job ID
+
+    App-->>User: Show scanning progress
+
+    Scan->>Gmail: List messages in selected period
+    Gmail-->>Scan: Message IDs and pagination token
+
+    loop Every result page
+        Scan->>Gmail: Retrieve next page
+        Gmail-->>Scan: More message IDs
+    end
+
+    loop Every eligible message
+        Scan->>Gmail: Get full message
+        Gmail-->>Scan: Message details and body
+        Scan->>Scan: Normalize message
+        Scan->>DB: Upsert EmailMessage
+        Scan->>Queue: Submit processing task
+    end
+
+    Queue-->>Scan: Processing task status
+    Scan->>DB: Update ScanJob progress
+    Scan-->>App: Progress updates
+```
+
+## 4.3 Detailed Steps
+
+### Step 1 — User Initiates Scan
+
+Android sends:
+
+- Gmail account reference.
+- Start date.
+- End date.
+- Timezone.
+- Scan type.
+
+The backend must derive the authenticated user from the validated session.
+
+### Step 2 — Validate Request
+
+Email Scanning validates:
+
+- User authentication.
+- Gmail ownership.
+- Gmail authorization.
+- Date range.
+- Allowed scan policy.
+- Duplicate or conflicting scan requests.
+
+### Step 3 — Create ScanJob
+
+Create a ScanJob with status `queued`.
+
+Return the job ID to Android.
+
+### Step 4 — Retrieve Message List
+
+Use Gmail API to retrieve eligible message IDs.
+
+Important:
+
+- Scan must not be limited to Inbox.
+- Pagination must continue until all eligible results are considered.
+- Spam and Trash follow the approved scanning policy.
+- Gmail date query behavior must be checked against timezone requirements.
+- The final inclusion boundary should be validated using message receipt timestamps, not query syntax alone.
+
+### Step 5 — Retrieve Message Details
+
+Retrieve message details for each eligible message.
+
+Normalize:
+
+- Gmail message ID.
+- Gmail thread ID.
+- Sender.
+- Recipients.
+- Subject.
+- Received timestamp.
+- Labels.
+- Body content required for analysis.
+
+### Step 6 — Normalize Content
+
+The normalization process should:
+
+1. Decode supported MIME content.
+2. Prefer a suitable plain-text representation.
+3. Convert HTML content to normalized readable text where required.
+4. Remove irrelevant markup.
+5. Preserve useful message structure.
+6. Handle missing body content.
+7. Apply content size limits.
+8. Avoid logging raw sensitive email bodies.
+
+### Step 7 — Persist Email Metadata
+
+Upsert EmailMessage using the unique combination:
+
+```text
+gmail_account_id + gmail_message_id
+```
+
+Repeated discovery must not create duplicate records.
+
+### Step 8 — Queue Analysis
+
+Submit normalized messages to background processing.
+
+Do not wait for all AI operations in a synchronous mobile API request.
+
+### Step 9 — Update Progress
+
+ScanJob progress should reflect:
+
+- Discovered messages.
+- Retrieved messages.
+- Submitted messages.
+- Processed messages.
+- Failed messages.
+
+A scan is not considered fully completed merely because Gmail returned the first page.
+
+## 4.4 Failure Handling
+
+| Failure | Expected behavior |
+|---|---|
+| Gmail authorization invalid | Stop Gmail requests and request reauthorization |
+| Gmail API rate limit | Retry using bounded backoff |
+| Individual message unavailable | Record message-level failure |
+| MIME parsing failure | Record processing failure without crashing the scan |
+| Background worker failure | Retry safely |
+| Partial scan | Mark `partially_completed` |
+| Repeated scan | Reuse existing message records |
+
+---
+
+# 5. Primary Flow C — AI Email Intelligence
+
+## 5.1 Objective
+
+Mengidentifikasi informasi yang membutuhkan tindakan dan mengekstrak data terstruktur.
+
+## 5.2 Sequence
+
+```mermaid
+sequenceDiagram
+    participant Scan as Email Scanning
+    participant Queue as Processing Queue
+    participant AI as Email Intelligence
+    participant LLM as LLM Provider
+    participant Validator as Backend Validator
+    participant Match as Action Matching
+
+    Scan->>Queue: Submit normalized email
+    Queue->>AI: Process email
+    AI->>LLM: Classification and extraction request
+    LLM-->>AI: Structured candidate output
+    AI->>Validator: Validate schema and evidence
+    Validator-->>AI: Validated or rejected
+    AI->>Match: Submit validated candidates
+```
+
+## 5.3 Detailed Steps
+
+### Step 1 — Receive Normalized Email
+
+Email Intelligence receives an EmailMessage reference and normalized content.
+
+### Step 2 — Classification
+
+Classify the email using the approved category set.
+
+### Step 3 — Actionability Detection
+
+Determine whether the message contains:
+
+- A new obligation.
+- A deadline.
+- A schedule or booking change.
+- A cancellation.
+- A confirmation.
+- Useful information without an action.
+- Uncertain information.
+
+### Step 4 — Extraction
+
+Extract available information:
+
+- Title.
+- Description.
+- Category.
+- Event date and time.
+- Deadline.
+- Timezone.
+- Amount and currency.
+- Location.
+- Required actions.
+- Supporting evidence.
+
+### Step 5 — Schema Validation
+
+Backend validates:
+
+- JSON structure.
+- Required fields.
+- Enum values.
+- Date and time format.
+- Monetary format.
+- Evidence references.
+- Source message association.
+
+### Step 6 — Handle Invalid Output
+
+If output is invalid:
+
+1. Record validation failure.
+2. Optionally perform a bounded retry or repair attempt.
+3. Do not persist invalid candidates as Action Items.
+4. Record the processing outcome.
+
+### Step 7 — Submit Validated Candidates
+
+Validated candidates are sent to Action Matching.
+
+## 5.4 Important Branches
+
+```text
+AI Analysis
+    |
+    +-- Not actionable
+    |       |
+    |       v
+    |   Record analysis
+    |   No Action Item
+    |
+    +-- Actionable
+    |       |
+    |       v
+    |   Extract structured items
+    |       |
+    |       v
+    |   Validate output
+    |       |
+    |       +-- Invalid -> Error / Retry
+    |       |
+    |       +-- Valid -> Action Matching
+    |
+    +-- Uncertain
+            |
+            v
+        Preserve uncertainty
+        Do not create unsafe action automatically
+```
+
+---
+
+# 6. Primary Flow D — Action Matching and Creation
+
+## 6.1 Objective
+
+Memastikan hasil ekstraksi menjadi Action Item baru atau pembaruan terhadap Action Item yang sudah ada, tanpa membuat duplikasi.
+
+## 6.2 Sequence
+
+```mermaid
+sequenceDiagram
+    participant AI as Email Intelligence
+    participant Match as Action Matching
+    participant DB as Data Store
+    participant Policy as Backend Policy
+    participant Action as Action Management
+    participant Audit as Audit
+
+    AI->>Match: Validated extraction candidates
+    Match->>DB: Retrieve candidate actions
+    DB-->>Match: Existing Action Items
+    Match->>Match: Evaluate matching signals
+    Match->>Policy: Submit match proposal
+    Policy->>Policy: Validate ownership and business rules
+    Policy-->>Action: Approved create/update decision
+    Action->>DB: Persist Action Item
+    Action->>DB: Persist ActionSource
+    Action->>Audit: Record action event
+    Action-->>Match: Result
+```
+
+## 6.3 Matching Strategy
+
+Matching should use multiple signals.
+
+### Strong signals
+
+- Invoice reference.
+- Booking reference.
+- Unique transaction reference.
+- Existing Gmail message/thread relationship.
+- Explicit obligation identifier.
+
+### Supporting signals
+
+- Sender.
+- Subject.
+- Entity or service provider.
+- Amount and currency.
+- Event date.
+- Deadline.
+- Semantic similarity.
+
+### Recurrence signals
+
+- Billing period.
+- Subscription period.
+- Due date cycle.
+- Invoice reference.
+- Recurrence identity.
+
+A recurring payment must not be merged with another period merely because the provider and amount are identical.
+
+## 6.4 Matching Decisions
+
+### Case A — New Obligation
+
+If no sufficiently related Action Item exists:
+
+1. Backend validates the candidate.
+2. Create a new Action Item.
+3. Create ActionSource.
+4. Store supporting Evidence.
+5. Create ActionHistory.
+6. Emit `action.created`.
+
+### Case B — Existing Action Update
+
+If a valid match exists:
+
+1. Retrieve current Action Item.
+2. Compare extracted values against current values.
+3. Identify changed fields.
+4. Validate source evidence.
+5. Apply update rules.
+6. Preserve previous values.
+7. Create ActionHistory.
+8. Emit `action.updated`.
+
+### Case C — Ambiguous Match
+
+If multiple possible matches or conflicts exist:
+
+1. Do not merge automatically.
+2. Preserve the analysis result.
+3. Mark the matching outcome as ambiguous.
+4. Request user confirmation when needed.
+5. Do not create a misleading duplicate automatically if the ambiguity concerns an existing obligation.
+
+### Case D — Informational Email
+
+If the email does not create or update an obligation:
+
+1. Preserve processing status.
+2. Do not create an Action Item.
+3. Do not schedule a reminder.
+
+## 6.5 Idempotency
+
+The same email may be processed multiple times because of retries or synchronization.
+
+The backend must ensure:
+
+```text
+same source message
+        +
+same logical obligation
+        |
+        v
+No duplicate Action Item
+```
+
+The database and business logic must both contribute to duplicate prevention.
+
+---
+
+# 7. Primary Flow E — Action Item Lifecycle
+
+## 7.1 Objective
+
+Mengelola Action Item sebagai sumber kebenaran utama status tindakan pengguna.
+
+## 7.2 Creation
+
+An Action Item can be created from:
+
+- Validated email extraction.
+- Explicit user creation, if that feature is enabled.
+
+For email-derived actions:
+
+1. Receive validated candidate.
+2. Validate user ownership.
+3. Validate source.
+4. Validate required fields.
+5. Check duplicate constraints.
+6. Create Action Item with lifecycle `open`.
+7. Attach ActionSource and Evidence.
+8. Record ActionHistory.
+9. Emit `action.created`.
+
+## 7.3 User Update
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant App as Android App
+    participant Action as Action Management
+    participant DB as Data Store
+    participant Audit as Audit
+
+    User->>App: Edit Action Item
+    App->>Action: Update request with expected version
+    Action->>Action: Authenticate and authorize
+    Action->>Action: Validate fields and version
+    Action->>DB: Update Action Item
+    Action->>Audit: Record previous and new values
+    Action-->>App: Updated Action Item
+    App-->>User: Display updated state
+```
+
+Rules:
+
+- Validate every editable field.
+- Check the expected version.
+- Preserve previous values.
+- Do not overwrite user-edited values with AI results silently.
+- Record user as the actor.
+
+## 7.4 Manual Completion
+
+1. User explicitly chooses Complete.
+2. Backend validates ownership.
+3. Backend verifies that lifecycle is `open`.
+4. Backend transitions to `completed`.
+5. Backend sets `completed_at`.
+6. Backend disables active reminders.
+7. Backend records `manual_completion`.
+8. Backend emits `action.completed`.
+
+Manual completion must be distinguishable from automatic verification.
+
+## 7.5 Cancellation
+
+1. User or authorized system identifies a cancellation.
+2. Backend validates the relevant action.
+3. Backend transitions `open` to `cancelled`.
+4. Backend records cancellation reason and source where available.
+5. Active reminders are disabled.
+6. Audit event is created.
+7. `action.cancelled` is emitted.
+
+Cancellation is not equivalent to completion.
+
+---
+
+# 8. Primary Flow F — Continuous Gmail Synchronization
+
+## 8.1 Objective
+
+Mendeteksi email baru atau perubahan email setelah initial scan.
+
+## 8.2 Conceptual Flow
+
+```mermaid
+flowchart TD
+    A[Initial Scan Completed] --> B[Store Sync Checkpoint]
+    B --> C[Detect Gmail Changes]
+    C --> D{New or Changed Messages?}
+    D -->|No| C
+    D -->|Yes| E[Retrieve Relevant Messages]
+    E --> F[Normalize Messages]
+    F --> G[Submit to Email Intelligence]
+    G --> H[Action Matching]
+    H --> I[Update or Create Actions]
+    I --> J[Store New Checkpoint]
+    J --> C
+```
+
+## 8.3 Synchronization Rules
+
+1. Initial scan establishes a baseline.
+2. Subsequent sync should retrieve only relevant changes where possible.
+3. Each message must be deduplicated.
+4. New messages may update existing Action Items.
+5. Changed or deleted email states must be handled according to the approved synchronization policy.
+6. Invalid or expired synchronization history must trigger recovery.
+7. The system must not claim synchronization is current after a failed sync.
+
+## 8.4 Possible Gmail Mechanisms
+
+The implementation may evaluate:
+
+- Gmail `history.list` for incremental changes.
+- Gmail `watch` and Google Cloud Pub/Sub for push-based change notifications.
+- Periodic synchronization as a fallback.
+
+These are implementation alternatives, not fixed architecture decisions.
+
+The chosen mechanism must account for subscription renewal, missed notifications, expired history identifiers, quota, and recovery.
+
+---
+
+# 9. Primary Flow G — Reminder Scheduling and Delivery
+
+## 9.1 Objective
+
+Mengirimkan pengingat yang relevan selama Action Item masih membutuhkan tindakan.
+
+## 9.2 Sequence
+
+```mermaid
+sequenceDiagram
+    participant Action as Action Management
+    participant Reminder as Reminder Management
+    participant Queue as Scheduler
+    participant Notif as Notification Delivery
+    participant FCM as Push Provider
+    participant App as Android App
+
+    Action->>Reminder: action.created / action.updated
+    Reminder->>Reminder: Calculate reminder schedule
+    Reminder->>Queue: Schedule reminder job
+
+    Queue->>Reminder: Reminder becomes due
+    Reminder->>Reminder: Revalidate Action Item
+    Reminder->>Notif: Request notification delivery
+    Notif->>FCM: Send push notification
+    FCM-->>Notif: Delivery result
+    Notif-->>Reminder: Report delivery outcome
+    Reminder->>Reminder: Update reminder delivery state
+```
+
+## 9.3 Scheduling Rules
+
+When an Action Item is created or updated:
+
+1. Determine whether it is open.
+2. Determine whether a usable deadline or reminder date exists.
+3. Apply the approved reminder policy.
+4. Calculate reminder schedule.
+5. Store the schedule.
+6. Submit reminder jobs.
+
+If no valid date exists, do not fabricate one.
+
+## 9.4 Delivery-time Validation
+
+Before sending a reminder, the system must recheck:
+
+- Action Item exists.
+- User owns the action.
+- Lifecycle remains `open`.
+- Reminder is active and due.
+- Action has not been cancelled.
+- Action has not been completed.
+- No duplicate delivery is already recorded for the same reminder occurrence.
+
+This is required because an action may have changed after the reminder was scheduled.
+
+## 9.5 Notification Dismissal
+
+```text
+Android notification dismissed
+             |
+             v
+Notification presentation cleared
+             |
+             v
+Action Item remains unchanged
+             |
+             v
+Action remains in Unfinished Actions
+```
+
+The notification system must never send an implicit completion command when a notification is dismissed.
+
+## 9.6 Snooze Flow
+
+1. User selects Snooze.
+2. Android sends a snooze request.
+3. Backend validates ownership and reminder state.
+4. Reminder Management updates scheduled time.
+5. Reminder history is recorded.
+6. Action Item deadline remains unchanged.
+7. A new reminder job is scheduled.
+
+---
+
+# 10. Primary Flow H — Automatic Update and Completion Verification
+
+## 10.1 Objective
+
+Mendeteksi informasi baru yang dapat memperbarui atau menyelesaikan Action Item secara otomatis dengan bukti yang cukup.
+
+This is one of Yowi's most important and highest-risk flows.
+
+## 10.2 Overall Flow
+
+```mermaid
+flowchart TD
+    A[New Email Retrieved] --> B[Email Intelligence]
+    B --> C[Extract Candidate Evidence]
+    C --> D[Action Matching]
+    D --> E{Related Action Found?}
+
+    E -->|No| F[Evaluate New Obligation]
+    F --> G[Create New Action if Valid]
+
+    E -->|Yes| H[Retrieve Existing Action]
+    H --> I[Verification]
+    I --> J{Evidence Type}
+
+    J -->|Schedule Change| K[Validate New Schedule]
+    J -->|Cancellation| L[Validate Cancellation]
+    J -->|Possible Completion| M[Evaluate Completion Conditions]
+    J -->|Insufficient| N[Keep Existing State]
+
+    K --> O[Backend Business Rules]
+    L --> O
+    M --> O
+
+    O --> P{Policy Approved?}
+    P -->|Yes| Q[Commit Action Update]
+    P -->|No| N
+
+    Q --> R[Write Audit History]
+    R --> S[Update Reminder Schedule]
+    S --> T[Notify User if Relevant]
+```
+
+## 10.3 Detailed Steps
+
+### Step 1 — New Email Arrives
+
+Email Scanning retrieves the message through the approved synchronization process.
+
+### Step 2 — Analyze Email
+
+Email Intelligence identifies whether the message may contain:
+
+- New obligation.
+- Schedule change.
+- Cancellation.
+- Payment status.
+- Booking confirmation.
+- Submission confirmation.
+- Completion evidence.
+
+### Step 3 — Identify Related Action
+
+Action Matching retrieves candidate Action Items belonging to the same user.
+
+### Step 4 — Evaluate Match
+
+The system evaluates:
+
+- Unique references.
+- Source thread.
+- Relevant entity.
+- Amount and currency.
+- Deadline or event date.
+- Recurrence identity.
+- Semantic context.
+
+### Step 5 — Evaluate Evidence
+
+Verification evaluates the candidate evidence against the Action Item.
+
+### Step 6 — Apply Category-specific Rules
+
+Different action categories require different completion conditions.
+
+#### Payment
+
+Possible required checks:
+
+- Matching obligation.
+- Matching amount.
+- Matching currency.
+- Matching invoice or transaction reference.
+- Explicit successful payment status.
+- Reliable source evidence.
+
+An invoice is not proof of payment.
+
+A pending payment message is not proof of payment.
+
+A payment initiation message is not necessarily proof of successful payment.
+
+#### Booking
+
+Possible required checks:
+
+- Matching booking reference.
+- Matching service or provider.
+- Explicit confirmation or cancellation.
+- Correct user context.
+
+#### Document Submission
+
+Possible required checks:
+
+- Matching request or reference.
+- Evidence of successful submission.
+- Acknowledgement or receipt where available.
+
+#### Subscription
+
+Possible required checks:
+
+- Matching subscription identity.
+- Relevant billing or subscription period.
+- Explicit cancellation or renewal confirmation.
+- Correct interpretation of the user's underlying obligation.
+
+These are verification policy examples. Exact category rules must be specified and tested before production use.
+
+### Step 7 — Backend Authorization
+
+The backend evaluates:
+
+- Evidence sufficiency.
+- Ownership.
+- Action lifecycle.
+- Existing conflicting evidence.
+- Policy version.
+- Duplicate transition prevention.
+- Required field consistency.
+
+### Step 8 — Commit or Reject
+
+If policy approves:
+
+1. Update Action Item.
+2. Create ActionHistory.
+3. Link Evidence.
+4. Disable or recalculate reminders.
+5. Emit the corresponding event.
+
+If policy rejects:
+
+1. Keep existing lifecycle state.
+2. Record verification result.
+3. Preserve evidence.
+4. Request user confirmation if useful.
+
+## 10.4 Verification Outcomes
+
+| Outcome | System behavior |
+|---|---|
+| Valid schedule update | Update relevant date/time fields |
+| Valid cancellation | Set lifecycle to `cancelled` |
+| Strong completion evidence | Set lifecycle to `completed` |
+| Weak evidence | Keep action open |
+| Conflicting evidence | Preserve existing state and flag conflict |
+| No matching action | Evaluate as a potential new obligation |
+| Duplicate evidence | Do not repeat the same state transition |
+
+## 10.5 Automatic Completion Is Not an AI Shortcut
+
+The correct architecture is:
+
+```text
+Email
+  |
+  v
+AI identifies possible completion
+  |
+  v
+AI returns structured evidence interpretation
+  |
+  v
+Backend validates source and action match
+  |
+  v
+Backend applies category-specific policy
+  |
+  v
+Backend commits completion if approved
+  |
+  v
+Audit history is created
+```
+
+Incorrect architecture:
+
+```text
+Email
+  |
+  v
+LLM says "completed"
+  |
+  v
+Database status = completed
+```
+
+The second approach is prohibited.
+
+---
+
+# 11. Primary Flow I — Contextual AI Assistant
+
+## 11.1 Objective
+
+Memungkinkan pengguna berinteraksi dengan Action Items menggunakan bahasa natural.
+
+## 11.2 Sequence
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant App as Android App
+    participant Assistant as AI Assistant
+    participant Context as Context Retrieval
+    participant LLM as LLM
+    participant Action as Action Management
+
+    User->>App: Ask about an Action Item
+    App->>Assistant: Submit message
+    Assistant->>Context: Retrieve authorized context
+    Context-->>Assistant: Relevant actions and source references
+    Assistant->>LLM: Interpret intent and generate response
+    LLM-->>Assistant: Answer or tool proposal
+
+    alt Read-only request
+        Assistant-->>App: Contextual answer
+    else Mutation request
+        Assistant->>Action: Submit validated operation
+        Action->>Action: Validate ownership and business rules
+        Action-->>Assistant: Operation result
+        Assistant-->>App: Confirm actual result
+    end
+```
+
+## 11.3 Intent Routing
+
+### `ask`
+
+Retrieve relevant context and answer.
+
+### `explain`
+
+Explain why an Action Item exists and identify its source.
+
+### `reschedule`
+
+Propose or update an allowed reminder or deadline.
+
+The assistant must distinguish between changing a reminder and changing the actual obligation deadline.
+
+### `update_action`
+
+Submit a validated field update.
+
+### `snooze`
+
+Update the reminder schedule, not lifecycle.
+
+### `complete`
+
+Request manual completion through an explicit user operation.
+
+### `follow_up`
+
+Retrieve the current state and suggest a next action.
+
+### `cancel`
+
+Request cancellation through an authorized operation.
+
+## 11.4 Assistant Rules
+
+1. Retrieve only authorized user data.
+2. Use Action Item and source evidence as context.
+3. Distinguish facts from AI interpretation.
+4. Ask for clarification when the target action is ambiguous.
+5. Require explicit confirmation for consequential operations when appropriate.
+6. Wait for backend results before reporting success.
+7. Do not send emails automatically.
+8. Do not create unsupported claims about payments, bookings, or submissions.
+
+---
+
+# 12. Primary Flow J — User Disconnects Gmail
+
+## 12.1 Objective
+
+Menghentikan akses Yowi terhadap Gmail tanpa secara otomatis menghapus seluruh Action Items pengguna.
+
+## 12.2 Flow
+
+```text
+User requests Gmail disconnection
+          |
+          v
+Backend validates ownership
+          |
+          v
+Mark Gmail connection disconnected
+          |
+          v
+Stop future Gmail synchronization
+          |
+          v
+Invalidate/remove credentials
+          |
+          v
+Cancel or suspend pending Gmail jobs
+          |
+          v
+Preserve existing Action Items
+          |
+          v
+Display disconnected status
+```
+
+Rules:
+
+- Gmail disconnection is not equivalent to Yowi account deletion.
+- Existing Action Items follow the approved retention policy.
+- Pending Gmail jobs must not continue using invalidated credentials.
+- The user may reconnect Gmail later.
+
+---
+
+# 13. Cross-module Communication Rules
+
+## 13.1 Synchronous Communication
+
+Use synchronous request/response when:
+
+- The operation is short.
+- The user needs an immediate result.
+- The result is required to continue the current operation.
+
+Examples:
+
+- Retrieve Action Item.
+- Update Action Item.
+- Manual completion.
+- Retrieve Gmail connection state.
+- Update reminder schedule.
+
+## 13.2 Asynchronous Communication
+
+Use background jobs or events when:
+
+- Processing may take a long time.
+- Multiple messages need processing.
+- AI inference is required.
+- External APIs may be slow.
+- Retry and recovery are necessary.
+
+Examples:
+
+- Initial email scanning.
+- Bulk email analysis.
+- Incremental synchronization.
+- AI classification.
+- Evidence verification.
+- Reminder delivery.
+
+## 13.3 Communication Restrictions
+
+1. Modules must not directly manipulate another module's internal storage.
+2. All cross-module mutations must use defined service operations or commands.
+3. Events must represent committed changes.
+4. Every asynchronous operation must have traceable identifiers.
+5. Every consumer must handle duplicate delivery.
+6. Every failure must have an explicit retry or terminal failure policy.
+
+---
+
+# 14. Transaction and Consistency Rules
+
+## 14.1 Action Creation
+
+The following logical changes should be committed consistently:
+
+1. Create Action Item.
+2. Create ActionSource.
+3. Create supporting Evidence references.
+4. Create ActionHistory.
+
+If one required operation fails, the system must avoid leaving a partially created Action Item without its required provenance.
+
+## 14.2 Action Update
+
+The following should be committed consistently:
+
+1. Validate expected Action Item version.
+2. Update fields.
+3. Increment version.
+4. Create ActionHistory.
+5. Register relevant downstream events.
+
+## 14.3 Automatic Completion
+
+The following should be committed consistently:
+
+1. Verify Action Item is still open.
+2. Verify evidence and policy.
+3. Update lifecycle to completed.
+4. Set completion timestamp.
+5. Update version.
+6. Disable active reminders.
+7. Record verification and history.
+8. Publish committed events.
+
+Use an appropriate transaction mechanism and reliable event publication strategy. The exact implementation is TBD.
+
+## 14.4 Event Reliability
+
+A module must not report an operation as fully committed if the core database change failed.
+
+If event delivery fails after a database commit, the system must provide a recoverable publication mechanism.
+
+An outbox pattern is a recommended solution, but is not yet a final technology decision.
+
+---
+
+# 15. Failure and Recovery Matrix
+
+| ID | Failure | Expected behavior |
+|---|---|---|
+| FLOW-ERR-01 | Google login fails | Do not create authenticated session |
+| FLOW-ERR-02 | Gmail authorization fails | Keep Yowi session; mark Gmail disconnected or authorization required |
+| FLOW-ERR-03 | Gmail token expires | Stop unauthorized access and request reauthorization |
+| FLOW-ERR-04 | Gmail API rate limit | Retry with bounded backoff |
+| FLOW-ERR-05 | Scan job interrupted | Resume or retry without duplicating work |
+| FLOW-ERR-06 | Email body unavailable | Record retrieval outcome; continue other eligible messages |
+| FLOW-ERR-07 | MIME parsing fails | Record message-level error |
+| FLOW-ERR-08 | LLM timeout | Retry according to bounded policy |
+| FLOW-ERR-09 | Invalid AI JSON | Reject output; do not mutate business data |
+| FLOW-ERR-10 | No actionable information | Do not create Action Item |
+| FLOW-ERR-11 | Ambiguous matching | Preserve existing actions and request clarification if needed |
+| FLOW-ERR-12 | Duplicate message processing | Reuse existing source record |
+| FLOW-ERR-13 | Action Item update conflict | Reject stale update and return latest version information |
+| FLOW-ERR-14 | Reminder delivery fails | Record failure and apply retry policy |
+| FLOW-ERR-15 | Action completed before reminder delivery | Cancel or suppress pending notification |
+| FLOW-ERR-16 | Weak completion evidence | Keep Action Item open |
+| FLOW-ERR-17 | Conflicting completion evidence | Preserve current state and flag conflict |
+| FLOW-ERR-18 | Event delivered twice | Consumer processes idempotently |
+| FLOW-ERR-19 | User disconnects Gmail during scan | Stop or safely terminate affected jobs |
+| FLOW-ERR-20 | User account deletion | Apply approved data deletion and retention policy |
+
+---
+
+# 16. Observability and Traceability
+
+Every major workflow should have:
+
+- `request_id`
+- `correlation_id`
+- `causation_id`
+- `user_id`
+- `job_id` where applicable
+- Source message identifier where applicable
+- Module name
+- Processing status
+- Error code
+- Timestamp
+
+For AI operations, additionally record:
+
+- Provider.
+- Model.
+- Model version.
+- Prompt version.
+- Schema version.
+- Processing latency.
+- Validation outcome.
+
+For automatic updates, additionally record:
+
+- Action Item ID.
+- Evidence IDs.
+- Match decision.
+- Verification decision.
+- Policy version.
+- Previous and new state.
+
+Do not log OAuth tokens or raw sensitive email content.
+
+---
+
+# 17. Recommended Implementation Boundaries
+
+The following logical module boundaries should be preserved regardless of backend framework.
+
+```text
+modules/
+    authentication/
+    gmail-authorization/
+    email-scanning/
+    email-intelligence/
+    action-matching/
+    action-management/
+    reminder-management/
+    notification-delivery/
+    verification/
+    ai-assistant/
+    audit/
+    settings/
+```
+
+The exact directory structure is an implementation decision.
+
+A module may contain:
+
+- Application services.
+- Domain rules.
+- Input/output contracts.
+- Validators.
+- Persistence adapters.
+- External integration adapters.
+- Tests.
+
+The architecture should avoid circular dependencies.
+
+Recommended dependency direction:
+
+```text
+Presentation / API
+        |
+        v
+Application Services
+        |
+        v
+Domain Rules and Contracts
+        |
+        v
+Ports / Interfaces
+        |
+        v
+Infrastructure Adapters
+```
+
+AI providers, Gmail API, database, queues, and notification providers should be accessed through controlled integration boundaries.
+
+---
+
+# 18. Recommended Implementation Order
+
+Implement in dependency order, not in the order of visual feature importance.
+
+## Phase 1 — Foundation
+
+1. Repository setup.
+2. Environment configuration.
+3. Contract validation.
+4. Error handling.
+5. Logging and request tracing.
+6. Authentication foundation.
+
+## Phase 2 — Gmail Connection
+
+1. Google authentication.
+2. Gmail authorization.
+3. Secure credential storage.
+4. Connection status.
+5. Disconnect flow.
+
+## Phase 3 — Email Scanning
+
+1. Scan request.
+2. ScanJob.
+3. Gmail pagination.
+4. Message retrieval.
+5. MIME normalization.
+6. Message deduplication.
+7. Scan progress and retry.
+
+## Phase 4 — AI Email Intelligence
+
+1. Classification contract.
+2. Actionability detection.
+3. Structured extraction.
+4. Evidence extraction.
+5. Schema validation.
+6. AI evaluation dataset.
+
+## Phase 5 — Action Management
+
+1. Action Item model.
+2. Source relationship.
+3. Action Center APIs.
+4. Detail APIs.
+5. User updates.
+6. Manual completion.
+7. Cancellation.
+8. Action History.
+
+## Phase 6 — Action Matching
+
+1. Candidate retrieval.
+2. Reference matching.
+3. Recurrence handling.
+4. Duplicate prevention.
+5. Update proposals.
+6. Conflict handling.
+
+## Phase 7 — Reminder and Notification
+
+1. Reminder model.
+2. Scheduling policy.
+3. Reminder jobs.
+4. Android push registration.
+5. Notification delivery.
+6. Snooze and reschedule.
+7. Dismissal behavior.
+
+## Phase 8 — Automatic Verification
+
+1. Evidence matching.
+2. Category-specific verification rules.
+3. Payment verification.
+4. Schedule update verification.
+5. Cancellation verification.
+6. Automatic completion.
+7. Audit and rollback/correction policy.
+
+## Phase 9 — AI Assistant
+
+1. Context retrieval.
+2. Intent classification.
+3. Read-only questions.
+4. Controlled tool operations.
+5. Confirmation and result reporting.
+
+## Phase 10 — Hardening
+
+1. Security tests.
+2. Privacy review.
+3. Failure recovery tests.
+4. Load and performance tests.
+5. AI evaluation.
+6. End-to-end testing.
+7. Deployment preparation.
+
+---
+
+# 19. Non-negotiable Rules for AI Coding Agents
+
+Before implementation:
+
+1. Read `PRODUCT_CONTEXT.md`.
+2. Read `PRODUCT_REQUIREMENTS.md`.
+3. Read `DATA_CONTRACTS.md`.
+4. Read this document.
+5. Inspect the existing repository.
+6. Identify relevant modules and dependencies.
+7. Identify which contracts the feature consumes and produces.
+8. Identify unresolved decisions.
+9. Prepare an implementation plan before modifying multiple modules.
+
+During implementation:
+
+- Do not bypass defined module boundaries.
+- Do not invent new status values.
+- Do not let AI directly mutate Action Item lifecycle.
+- Do not assume Gmail authorization from Google login.
+- Do not restrict scanning to Inbox.
+- Do not create Action Items without matching and deduplication.
+- Do not schedule reminders for completed or cancelled actions.
+- Do not mark actions complete from notification dismissal.
+- Do not claim a scan succeeded when only part of the work completed.
+- Do not report a feature complete without relevant tests.
+- Do not introduce technology choices that contradict approved decisions.
+
+When a flow is unclear:
+
+1. Identify the missing contract.
+2. Identify the responsible module.
+3. Explain the possible interpretations.
+4. Propose the smallest safe change.
+5. Wait for approval if the decision changes product behavior or an unresolved architecture choice.
+
+---
+
+# 20. Open Architecture Decisions
+
+| ID | Decision | Status |
+|---|---|---|
+| FLOW-TBD-01 | Backend language and framework | TBD |
+| FLOW-TBD-02 | Database engine | TBD |
+| FLOW-TBD-03 | Queue and background worker technology | TBD |
+| FLOW-TBD-04 | Event transport | TBD |
+| FLOW-TBD-05 | Hosting and deployment | TBD |
+| FLOW-TBD-06 | Gmail OAuth client architecture | TBD |
+| FLOW-TBD-07 | Gmail synchronization strategy | TBD |
+| FLOW-TBD-08 | LLM provider and orchestration | TBD |
+| FLOW-TBD-09 | AI verification thresholds | TBD |
+| FLOW-TBD-10 | Reminder policy and quiet hours | TBD |
+| FLOW-TBD-11 | Email body retention | TBD |
+| FLOW-TBD-12 | Offline synchronization behavior | TBD |
+
+**End of `MODULE_FLOWS.md`.**
