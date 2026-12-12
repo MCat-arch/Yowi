@@ -3,14 +3,10 @@ name: Build Yowi APK
 on:
   push:
     branches:
-      - main
-      - master
+      - "**"
     tags:
       - "v*"
   pull_request:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
@@ -31,10 +27,21 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & Gradle cache
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses and install SDK 36.1
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-36.1" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare signing keystore & env file
+        shell: bash
         run: |
           if [ -s debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -54,13 +61,13 @@ jobs:
           fi
           chmod +x gradlew
 
-      - name: Run unit & policy tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
-
-      - name: Build installable APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Run unit tests, lint, and build APK
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g -XX:+HeapDumpOnOutOfMemoryError"
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --stacktrace
 
       - name: Package Yowi-v1.0.0.apk
+        shell: bash
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/Yowi-v1.0.0.apk

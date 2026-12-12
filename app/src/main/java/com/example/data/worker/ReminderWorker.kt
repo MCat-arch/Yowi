@@ -221,7 +221,38 @@ class ReminderWorker(
                 .setDeleteIntent(dismissPending)
                 .build()
 
-            NotificationManagerCompat.from(applicationContext).notify(reminderId.hashCode(), notification)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    applicationContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                repo.recordNotificationDelivery(
+                    deliveryId = deliveryId,
+                    reminderId = reminderId,
+                    actionItemId = actionItemId,
+                    actionTitle = actionItem.title.ifBlank { fallbackTitle },
+                    status = "failed",
+                    errorCode = "POST_NOTIFICATIONS_DENIED"
+                )
+                return Result.success()
+            }
+
+            try {
+                NotificationManagerCompat.from(applicationContext)
+                    .notify(reminderId.hashCode(), notification)
+            } catch (sec: SecurityException) {
+                Log.w(TAG, "Notification permission denied at notify time", sec)
+                repo.recordNotificationDelivery(
+                    deliveryId = deliveryId,
+                    reminderId = reminderId,
+                    actionItemId = actionItemId,
+                    actionTitle = actionItem.title.ifBlank { fallbackTitle },
+                    status = "failed",
+                    errorCode = "POST_NOTIFICATIONS_DENIED"
+                )
+                return Result.success()
+            }
 
             repo.recordNotificationDelivery(
                 deliveryId = deliveryId,
