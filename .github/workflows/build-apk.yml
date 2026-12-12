@@ -147,9 +147,18 @@ jobs:
             exit 1
           fi
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Release APK not found at $APK_PATH"
+            exit 1
+          fi
           VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$APK_PATH")"
           printf '%s\n' "$VERIFY_OUT"
-          APK_SHA1_HEX="$(printf '%s\n' "$VERIFY_OUT" | awk -F': ' '/SHA-1 digest:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}')"
+          APK_SHA1_HEX="$(printf '%s\n' "$VERIFY_OUT" | grep -i "SHA-1 digest" | head -n 1 | sed 's/.*:[[:space:]]*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$APK_SHA1_HEX" ]; then
+            echo "::error::Failed to extract SHA-1 digest from APK certificate."
+            exit 1
+          fi
+          echo "Verified APK SHA-1 hex: $APK_SHA1_HEX"
           if [ "$APK_SHA1_HEX" != "$ACTUAL_SHA1_HEX" ]; then
             echo "::error::Signed APK SHA-1 ($APK_SHA1_HEX) does not match expected keystore SHA-1 ($ACTUAL_SHA1_HEX)."
             exit 1
