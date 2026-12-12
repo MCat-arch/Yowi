@@ -61,6 +61,7 @@ import com.example.ui.theme.YowiTheme
 import com.example.ui.viewmodel.YowiViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.delay
 import java.util.TimeZone
 
 object YowiRoutes {
@@ -179,6 +180,7 @@ fun YowiAuthenticatedShell(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !NotificationHelper.hasNotificationPermission(context)
         ) {
+            delay(300L)
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }

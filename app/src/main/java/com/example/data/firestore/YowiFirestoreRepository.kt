@@ -29,25 +29,32 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.TimeZone
 import java.util.UUID
 
 class YowiFirestoreRepository(
-    private val db: FirebaseFirestore
+    private val dbProvider: () -> FirebaseFirestore
 ) : YowiDataRepository {
-    constructor(context: Context) : this(
+    constructor(db: FirebaseFirestore) : this({ db })
+
+    constructor(context: Context) : this({
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
-    )
+    })
 
+    private val db: FirebaseFirestore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { dbProvider() }
     private val auth = Firebase.auth
+
+    private suspend fun ensureDbReady(): FirebaseFirestore = withContext(Dispatchers.IO) { db }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -74,6 +81,7 @@ class YowiFirestoreRepository(
         crossinline queryBuilder: (String) -> Query
     ): Flow<List<T>> = flow {
         val uid = requireUserId()
+        ensureDbReady()
         val path = "users/$uid/$collectionName"
         emitAll(
             queryBuilder(uid).snapshots()
@@ -99,6 +107,7 @@ class YowiFirestoreRepository(
 
     override fun observeUserProfile(): Flow<UserProfile?> = flow {
         val uid = requireUserId()
+        ensureDbReady()
         val path = "users/$uid"
         emitAll(
             userDoc(uid).snapshots()
@@ -191,6 +200,7 @@ class YowiFirestoreRepository(
 
     override fun observeChatMessages(conversationId: String): Flow<List<ChatMessageRecord>> = flow {
         val uid = requireUserId()
+        ensureDbReady()
         val path = "users/$uid/conversations/$conversationId/messages"
         emitAll(
             chatMessagesCol(uid, conversationId)
@@ -222,6 +232,7 @@ class YowiFirestoreRepository(
         return try {
             val user = auth.currentUser
                 ?: throw IllegalStateException("User must be signed in.")
+            ensureDbReady()
             val docRef = userDoc(user.uid)
             val existing = docRef.get().await()
             val timezoneId = TimeZone.getDefault().id.take(64).ifBlank { "UTC" }

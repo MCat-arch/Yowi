@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,7 +48,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -57,7 +55,9 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.auth.attemptAutoSignIn
 import com.example.data.auth.onGoogleSignInClicked
+import com.example.ui.components.AsyncDrawableImage
 import com.example.ui.theme.YowiCardWhite
+import kotlinx.coroutines.delay
 import com.example.ui.theme.YowiCharcoalInk
 import com.example.ui.theme.YowiDeepTeal
 import com.example.ui.theme.YowiMutedSlate
@@ -77,21 +77,18 @@ fun AuthOnboardingScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        delay(350L)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = {
-                isCheckingAutoSignIn = false
                 onAuthSuccess()
             },
-            onUnauthenticated = {
-                isCheckingAutoSignIn = false
-            },
+            onUnauthenticated = {},
             scope = scope
         )
     }
@@ -118,8 +115,8 @@ fun AuthOnboardingScreen(
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            Image(
-                painter = painterResource(id = R.drawable.img_yowi_onboarding),
+            AsyncDrawableImage(
+                resId = R.drawable.img_yowi_onboarding,
                 contentDescription = "Yowi cozy companion mascot holding an envelope",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -213,7 +210,7 @@ fun AuthOnboardingScreen(
                                 }
                             )
                         },
-                        enabled = !isSigningIn && !isCheckingAutoSignIn,
+                        enabled = !isSigningIn,
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = YowiDeepTeal,
@@ -224,7 +221,7 @@ fun AuthOnboardingScreen(
                             .height(54.dp)
                             .testTag("google_sign_in_button")
                     ) {
-                        if (isSigningIn || isCheckingAutoSignIn) {
+                        if (isSigningIn) {
                             CircularProgressIndicator(
                                 color = Color.White,
                                 strokeWidth = 2.5.dp,
@@ -232,7 +229,7 @@ fun AuthOnboardingScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (isCheckingAutoSignIn) "Checking account..." else "Signing in...",
+                                text = "Signing in...",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         } else {

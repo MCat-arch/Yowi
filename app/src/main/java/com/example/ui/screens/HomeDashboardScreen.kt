@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -60,7 +59,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +72,7 @@ import com.example.data.model.GmailAccount
 import com.example.data.model.GmailConnectionStatus
 import com.example.data.model.LifecycleStatus
 import com.example.data.model.UiState
+import com.example.ui.components.AsyncDrawableImage
 import com.example.ui.components.StatusChip
 import com.example.ui.components.YowiActionCard
 import com.example.ui.theme.YowiAmberAccent
@@ -164,8 +163,8 @@ fun HomeDashboardScreen(
                         .fillMaxWidth()
                         .height(255.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_yowi_room),
+                    AsyncDrawableImage(
+                        resId = R.drawable.img_yowi_room,
                         contentDescription = "Yowi companion room",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -531,8 +530,8 @@ fun HomeDashboardScreen(
                                     modifier = Modifier.padding(22.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.img_yowi_calm),
+                                    AsyncDrawableImage(
+                                        resId = R.drawable.img_yowi_calm,
                                         contentDescription = "All caught up",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
